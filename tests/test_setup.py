@@ -245,3 +245,164 @@ def test_default_bridge_url_prefers_the_address_in_the_browser(monkeypatch, url,
     monkeypatch.setattr(s.config, "BRIDGE_HOST", env_host)
     monkeypatch.setattr(s.config, "BRIDGE_PORT", 8585)
     assert s._default_bridge_url(req) == expected
+
+
+# ---- QNAP / Synology and the Dispatcharr agent on a NAS (0.47.1) ----
+
+OLD_HEADER_KEYS = ["BRIDGE_URL", "SETUP_TOKEN", "DISPATCHARR_CONTAINER", "MACHINE_ID", "MEDIA_SERVERS", "MEDIA_OS",
+                   "MEDIA_DOCKER", "MEDIA_CONTAINER", "WANT_MOVIES", "WANT_SERIES", "MOVIE_MOUNT", "SERIES_MOUNT",
+                   "MOVIE_CAT_MOUNT", "RCLONE_MANAGER", "CACHE_MAX_GB"]
+
+
+def _template(name):
+    with open(os.path.join(s.TEMPLATE_DIR, name), encoding="utf-8") as f:
+        return f.read()
+
+
+@pytest.mark.parametrize("os_name,mounts", [
+    ("qnap", ("/share/Container/vod-bridge", "/share/Container/vod-bridge-series", "/share/Container/vod-bridge-movies")),
+    ("synology", ("/volume1/docker/vod-bridge", "/volume1/docker/vod-bridge-series", "/volume1/docker/vod-bridge-movies"))])
+def test_qnap_and_synology_are_accepted_with_their_default_folders(os_name, mounts):
+    assert s.DEFAULT_MOUNTS[os_name] == mounts
+    a, err = s.validate_answers(with_machine(os=os_name, movie_mount=mounts[0], series_mount=mounts[1],
+                                             movie_cat_mount=mounts[2]))
+    assert err is None and a["machines"][0]["os"] == os_name
+    assert s.validate_machine({"os": os_name, "servers": ["plex"]}, 1)[1] is None
+    assert s._cat_mount_default({"os": os_name}) == {"movie_cat_mount": mounts[2]}
+
+
+def test_existing_os_values_and_defaults_are_unchanged():
+    assert s.MEDIA_OS[:5] == ("linux", "unraid", "windows", "macos", "nas")
+    assert "nas" not in s.DEFAULT_MOUNTS and s._cat_mount_default({"os": "nas"}) == {}
+    assert s.DEFAULT_MOUNTS["unraid"][0] == "/mnt/addons/vod-bridge"
+    for os_name in ("linux", "unraid", "windows", "macos", "nas"):
+        extra = {"movie_mount": "V:\\", "series_mount": "W:\\", "movie_cat_mount": "X:\\"} if os_name == "windows" else {}
+        assert s.validate_machine({"os": os_name, "servers": ["plex"], **extra}, 1)[0]["os"] == os_name
+
+
+@pytest.mark.parametrize("value,stored", [
+    ("", ""), ("/opt/vod-plex-bridge", ""), ("/opt/vod-plex-bridge/", ""),
+    ("/share/Container/vod-bridge-agent", "/share/Container/vod-bridge-agent"),
+    ("/volume1/docker/vod-bridge-agent/", "/volume1/docker/vod-bridge-agent")])
+def test_install_dir_accepts_default_blank_and_real_paths(value, stored):
+    a, err = s.validate_answers({**GOOD, "dispatcharr_install_dir": value})
+    assert err is None and a["dispatcharr_install_dir"] == stored
+
+
+@pytest.mark.parametrize("value", ["opt/agent", "/opt/../etc", "/opt/my agent", "/opt/a;rm -rf x", "/opt/$HOME",
+                                   "/opt/a`id`", "/", "~/agent", "/opt/a'b"])
+def test_install_dir_rejects_unsafe_values(value):
+    assert s.validate_answers({**GOOD, "dispatcharr_install_dir": value})[1]
+
+
+def test_header_for_default_answers_is_exactly_what_it_was():
+    a, _ = s.validate_answers(GOOD)
+    lines = s.script_header(a, "tok").splitlines()
+    assert [ln.split("=")[0] for ln in lines[2:]] == OLD_HEADER_KEYS
+    assert "DISPATCHARR_INSTALL_DIR" not in "\n".join(lines)
+    assert lines[0] == "#!/usr/bin/env bash" and lines[2] == "BRIDGE_URL=http://192.168.1.20:8585"
+
+
+def test_header_quotes_the_install_dir():
+    a, _ = s.validate_answers({**GOOD, "dispatcharr_install_dir": "/share/Container/vod-bridge-agent"})
+    header = s.script_header(a, "tok")
+    assert "\nDISPATCHARR_INSTALL_DIR=/share/Container/vod-bridge-agent\n" in header
+    # Even a hostile value that slipped past validation stays one quoted word.
+    a["dispatcharr_install_dir"] = "/x; touch /tmp/pwned"
+    out = subprocess.run(["bash", "-c", s.script_header(a, "t") + 'printf %s "$DISPATCHARR_INSTALL_DIR"'],
+                         capture_output=True, text=True).stdout
+    assert out == "/x; touch /tmp/pwned"
+
+
+def test_dispatcharr_script_default_install_is_unchanged():
+    body = _template("dispatcharr.sh")
+    assert 'DEFAULT_DIR=/opt/vod-plex-bridge\nINSTALL_DIR=${DISPATCHARR_INSTALL_DIR:-$DEFAULT_DIR}' in body
+    assert "LOG_FILE=/var/log/vod-plex-bridge-agent.log" in body
+    assert "CRON_FILE=/etc/cron.d/vod-plex-bridge" in body
+    assert ("* * * * * root $INSTALL_DIR/agent.sh poll >>$LOG_FILE 2>&1\n"
+            "0 */12 * * * root $INSTALL_DIR/agent.sh dump >>$LOG_FILE 2>&1\n") in body
+    # agent.conf only grows keys for non-default installs / NAS docker paths.
+    assert '[ "$LOG_FILE" = /var/log/vod-plex-bridge-agent.log ] ||' in body
+    assert '[ -z "$DOCKER_BIN" ] ||' in body
+
+
+def test_dispatcharr_script_renders_valid_bash_with_and_without_the_override():
+    for extra in ({}, {"dispatcharr_install_dir": "/volume1/docker/vod-bridge-agent"}):
+        a, err = s.validate_answers({**GOOD, **extra})
+        assert err is None
+        body = s.script_header(a, "tok") + _template("dispatcharr.sh")
+        assert subprocess.run(["bash", "-n"], input=body, capture_output=True, text=True).returncode == 0
+    assert "DISPATCHARR_INSTALL_DIR=/volume1/docker/vod-bridge-agent" in body
+
+
+def _agent_script(tmp_path, conf):
+    """The agent.sh the installer writes, plus an agent.conf as an install of any age would have."""
+    body = _template("dispatcharr.sh")
+    agent = body.split("<<'AGENT'\n", 1)[1].split("\nAGENT\n", 1)[0]
+    (tmp_path / "agent.sh").write_text(agent + "\n", newline="\n")
+    (tmp_path / "agent.conf").write_text(conf, newline="\n")
+    return str(tmp_path / "agent.sh")
+
+
+def test_agent_from_an_old_install_has_no_new_required_keys(tmp_path):
+    old_conf = "BRIDGE_URL=http://bridge:8585\nSETUP_TOKEN=tok\nDISPATCHARR_CONTAINER=''\n"
+    script = _agent_script(tmp_path, old_conf)
+    # set -u would abort on an unset AGENT_LOG / DOCKER_BIN; trace shows the old log path is used.
+    r = subprocess.run(["bash", "-x", script, "old-crons"], capture_output=True, text=True, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "LOG=/var/log/vod-plex-bridge-agent.log" in r.stderr
+    assert "unbound variable" not in r.stderr
+
+
+def test_agent_uses_log_and_docker_path_from_a_nas_conf(tmp_path):
+    conf = ("BRIDGE_URL=http://bridge:8585\nSETUP_TOKEN=tok\nDISPATCHARR_CONTAINER=''\n"
+            "AGENT_LOG=/volume1/docker/agent/agent.log\nDOCKER_BIN=/some/bin/docker\n")
+    script = _agent_script(tmp_path, conf)
+    r = subprocess.run(["bash", "-x", script, "old-crons"], capture_output=True, text=True, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "LOG=/volume1/docker/agent/agent.log" in r.stderr
+    assert "/some/bin:" in r.stderr
+
+
+def test_uninstall_finds_the_folder_a_cron_line_points_to(tmp_path):
+    body = _template("dispatcharr.sh")
+    sed = [ln for ln in body.splitlines() if "sed -n 's|" in ln][0]
+    expr = sed.split("sed -n ", 1)[1].split(' "$CRON_FILE"', 1)[0]
+    cron = tmp_path / "cron"
+    cron.write_text("# VOD Plex Bridge agent root /nope/agent.sh\nSHELL=/bin/bash\n"
+                    "* * * * * root /share/Container/vod-bridge-agent/agent.sh poll >>/x 2>&1\n"
+                    "0 */12 * * * root /share/Container/vod-bridge-agent/agent.sh dump >>/x 2>&1\n", newline="\n")
+    out = subprocess.run(["bash", "-c", f"sed -n {expr} '{cron.as_posix()}' | sort -u"],
+                         capture_output=True, text=True).stdout
+    assert out.strip() == "/share/Container/vod-bridge-agent"
+
+
+def test_old_saved_answers_load_unchanged(client):
+    """Answers saved by an older version (no install-dir key, any OS) load and keep every value."""
+    for os_name in ("linux", "unraid", "windows", "macos", "nas"):
+        machine = {"id": "m1", "servers": ["plex"], "os": os_name, "movie_mount": "/my/movies",
+                   "series_mount": "/my/series", "label": "Box"}
+        old = {"bridge_url": "http://192.168.1.20:8585", "dispatcharr_container": "dispatcharr-x", "machines": [machine]}
+        client.portal.call(s._put, s.KEY_ANSWERS, json.dumps(old))
+        got = client.portal.call(s._answers)
+        assert got["bridge_url"] == old["bridge_url"] and got["dispatcharr_container"] == "dispatcharr-x"
+        assert got["dispatcharr_install_dir"] == ""
+        m = got["machines"][0]
+        assert m["os"] == os_name and m["movie_mount"] == "/my/movies" and m["series_mount"] == "/my/series"
+        assert m["label"] == "Box"
+        # Same as before: only unraid/windows/macos got a category-folder default, nas still gets the Linux one.
+        assert m["movie_cat_mount"] == (s.DEFAULT_MOUNTS[os_name][2] if os_name in s.DEFAULT_MOUNTS
+                                        else "/mnt/vod-bridge-movies")
+        # Loading must not rewrite what was stored.
+        assert json.loads(client.portal.call(s._get, s.KEY_ANSWERS)) == old
+    client.portal.call(s._put, s.KEY_ANSWERS, json.dumps({"bridge_url": "http://192.168.1.20:8585", "media_os": "nas"}))
+    assert client.portal.call(s._answers)["machines"][0]["os"] == "nas"
+
+
+def test_default_setup_serves_the_same_dispatcharr_script_as_before(client, tmp_path):
+    (tmp_path / "dispatcharr.sh").write_text('echo "${DISPATCHARR_INSTALL_DIR:-default}"\n')
+    token, _ = _setup(client)
+    text = client.get(f"/setup/{token}/dispatcharr.sh").text
+    assert "DISPATCHARR_INSTALL_DIR" not in text.split("echo", 1)[0]
+    client.post("/api/setup/answers", json={**GOOD, "dispatcharr_install_dir": "/volume1/docker/vod-bridge-agent"})
+    assert "\nDISPATCHARR_INSTALL_DIR=/volume1/docker/vod-bridge-agent\n" in client.get(f"/setup/{token}/dispatcharr.sh").text

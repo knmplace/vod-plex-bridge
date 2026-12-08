@@ -36,8 +36,9 @@ Dispatcharr on port 9191.
       genres and descriptions
 
 The commands the bridge gives you are tested on **Linux and Proxmox LXC** (anything with
-systemd). Unraid, Windows, macOS and NAS boxes get written-out steps instead. See
-[Platform notes](#platform-notes).
+systemd). Unraid, Windows, macOS and NAS boxes (QNAP, Synology and others) get written-out
+steps instead, marked untested. See [Platform notes](#platform-notes), or the
+[NAS section](#nas-qnap-synology-and-others) if the bridge or Dispatcharr runs on a NAS.
 
 ---
 
@@ -180,7 +181,7 @@ Fill in the card:
 | Field | What to put |
 |---|---|
 | **Name** | Anything that helps you tell machines apart, like "Plex" |
-| **It runs on** | Linux / Proxmox LXC, Unraid, Windows, macOS, or Synology / QNAP / other NAS. **Detect** asks Plex. |
+| **It runs on** | Linux / Proxmox LXC, Unraid, Windows, macOS, QNAP, Synology, or Other NAS (Docker). **Detect** asks Plex. See [NAS](#nas-qnap-synology-and-others). |
 | **Servers** | Tick Plex, Jellyfin and/or Emby, whichever run on this machine |
 | **It runs in Docker** | Tick it if the media server is a container, and type the container name |
 | **Movies / Series** | What this machine should mount |
@@ -494,12 +495,82 @@ filled-in steps, marked **untested**. What they cover:
 - The card gives you a launchd plist for each mount. Save each one as the file named in its
   first line and load it with `launchctl load`.
 
-**Synology / QNAP / other NAS**
-- There's no host rclone. The card gives you a `vod-bridge-rclone` sidecar service (image
-  `rclone/rclone`) that needs `/dev/fuse`, `cap_add: SYS_ADMIN` and an unconfined apparmor
-  profile, and shares the mount with `rshared`.
-- Make the folders on the NAS, add the service next to your media server, then give the
-  Plex/Jellyfin container the volume lines with `rslave` and recreate it.
+### NAS: QNAP, Synology and others
+
+All of these steps are **untested**. They are written from each vendor's documentation, and no
+QNAP or Synology box has run them yet. Please tell us how they go.
+
+**Read this first: Plex or Jellyfin must run as a container.** The bridge's mount is made
+inside a Docker container. The native Plex or Jellyfin package from the QNAP or Synology app
+store runs outside Docker and can't see it. If yours is the native package, replace it with a
+Plex or Jellyfin container first (Container Station on QNAP, Container Manager on Synology).
+
+In the Setup tab, pick **QNAP**, **Synology** or **Other NAS (Docker)** under **It runs on**.
+The card then fills in these folders, which you can change:
+
+| It runs on | Movies | Series | Movie categories |
+|---|---|---|---|
+| QNAP | `/share/Container/vod-bridge` | `/share/Container/vod-bridge-series` | `/share/Container/vod-bridge-movies` |
+| Synology | `/volume1/docker/vod-bridge` | `/volume1/docker/vod-bridge-series` | `/volume1/docker/vod-bridge-movies` |
+
+(If your container share or volume has another name, change the folders to match.) The same
+folders must be entered in **Settings** as the Plex mount roots, which the card does when you
+save it.
+
+There's no host rclone. The card gives you a `vod-bridge-rclone` sidecar service (image
+`rclone/rclone`) that needs `/dev/fuse`, `cap_add: SYS_ADMIN` and an unconfined apparmor
+profile, and shares the mount with `rshared`. You don't need SSH for any of the steps below.
+
+**QNAP (Container Station)**
+1. In **File Station**, create the three folders from the table inside your Container share.
+2. In **Container Station**, open **Applications**, choose **Create**, paste the service from
+   the card into the YAML box and start it.
+3. Open your Plex or Jellyfin container's settings (or its YAML) and add the volume lines from
+   the card, each ending in `:ro,rslave`. Recreate the container.
+
+**Synology (Container Manager)**
+1. In **File Station**, create the three folders from the table inside the `docker` shared
+   folder.
+2. In **Container Manager**, open **Project**, choose **Create**, paste the service from the
+   card into the compose box and start it.
+3. Add the volume lines from the card to your Plex or Jellyfin project (or container
+   settings), each ending in `:ro,rslave`, and recreate it.
+
+**Other NAS:** make the folders, add the service next to your media server, then give the
+Plex/Jellyfin container the volume lines with `rslave` and recreate it.
+
+#### Dispatcharr on a NAS
+
+If Dispatcharr's container runs on the NAS, Command A can install the agent there too, but the
+defaults suit a normal Linux machine, so a few things differ.
+
+1. **Turn on SSH** on the NAS. QNAP: **Control Panel → Network & File Services → Telnet / SSH**.
+   Synology: **Control Panel → Terminal & SNMP**. Log in as an administrator and switch to
+   root (`sudo -i`).
+2. **Pick an install folder on a data volume**, for example `/share/Container/vod-bridge-agent`
+   (QNAP) or `/volume1/docker/vod-bridge-agent` (Synology). The system folders (`/opt`,
+   `/etc`, `/var/log`) are reset by firmware updates and some reboots. On the Setup tab,
+   step 2, type the folder under **Install folder** and click **Save**, then copy Command A
+   again. The agent's log (`agent.log`) is kept in that folder too.
+3. **Run Command A** in the SSH session. If `docker` isn't on root's path, the installer looks
+   in the usual QNAP and Synology locations and remembers where it found it.
+4. **Schedule it.** NAS systems manage their own cron. If the installer says no cron service
+   was found, it finishes anyway and prints two lines to schedule as root:
+   - every minute: `<install folder>/agent.sh poll`
+   - every 12 hours: `<install folder>/agent.sh dump`
+
+   On Synology, use **Control Panel → Task Scheduler → Create → Scheduled Task →
+   User-defined script**, one task per line. On QNAP there's no scheduler screen: add the two
+   lines to `/etc/config/crontab` (with `* * * * *` and `0 */12 * * *` in front), then run
+   `crontab /etc/config/crontab && /etc/init.d/crond.sh restart`. QNAP can reset this after a
+   firmware update, so check it afterwards.
+5. **Changing the folder later?** Run Command A with `--uninstall` first (it finds the old
+   folder from the cron line when there is one), then install again. Scheduled tasks you added
+   by hand have to be removed by hand.
+
+If you'd rather not install the agent, run the dump by hand from a scheduled task instead; see
+[Dispatcharr lists by hand](#dispatcharr-lists-by-hand). Set `DISPATCHARR_CONTAINER`, and make
+sure `docker` is on the task's `PATH`.
 
 ---
 

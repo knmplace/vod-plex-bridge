@@ -7,9 +7,15 @@
 #   curl -fsSL <this url> | sudo bash -s -- --uninstall
 set -euo pipefail
 
-INSTALL_DIR=/opt/vod-plex-bridge
+# DISPATCHARR_INSTALL_DIR is only set when the Setup tab names another folder (e.g. on a NAS data volume).
+DEFAULT_DIR=/opt/vod-plex-bridge
+INSTALL_DIR=${DISPATCHARR_INSTALL_DIR:-$DEFAULT_DIR}
 CRON_FILE=/etc/cron.d/vod-plex-bridge
-LOG_FILE=/var/log/vod-plex-bridge-agent.log
+if [ "$INSTALL_DIR" = "$DEFAULT_DIR" ]; then
+    LOG_FILE=/var/log/vod-plex-bridge-agent.log
+else
+    LOG_FILE=$INSTALL_DIR/agent.log   # /var/log is reset on NAS reboots; keep the log with the agent
+fi
 SETUP_URL="$BRIDGE_URL/setup/$SETUP_TOKEN"
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
@@ -20,14 +26,40 @@ die()  { printf '\033[31mxx\033[0m  %s\n' "$*" >&2; exit 1; }
 
 if [ "${1:-}" = "--uninstall" ]; then
     say "Removing the VOD Plex Bridge agent"
+    # The folder may have been changed on the Setup tab since the install, so also look at where
+    # the cron line says the agent was installed.
+    dirs="$INSTALL_DIR"
+    if [ -f "$CRON_FILE" ]; then
+        dirs="$dirs
+$(sed -n 's|^[^#].* root \(/[^ ]*\)/agent\.sh .*|\1|p' "$CRON_FILE" | sort -u)"
+    fi
     rm -f "$CRON_FILE"
-    rm -rf "$INSTALL_DIR"
+    printf '%s\n' "$dirs" | sort -u | while IFS= read -r d; do
+        case "$d" in ""|/) continue ;; esac
+        if [ "$d" = "$DEFAULT_DIR" ]; then
+            rm -rf "$d"
+        else
+            # A folder you chose may hold other things, so remove only the agent's own files.
+            rm -f "$d/agent.sh" "$d/agent.conf" "$d/dump_mappings.sh" "$d/dump_mappings.sh.new" "$d/.lock" "$d/agent.log"
+            rmdir "$d" 2>/dev/null || true
+        fi
+    done
+    say "If you added the agent to your NAS's task scheduler or crontab, remove those entries by hand."
     say "Done. The bridge keeps its last dump; Run Now will warn that the dump is stale."
     exit 0
 fi
 
 # ---- Preflight ----
 command -v curl >/dev/null || die "curl is missing. Install it and run this again."
+# NAS shells often don't have docker on root's PATH; look where the NAS packages put it.
+DOCKER_BIN=""
+if ! command -v docker >/dev/null 2>&1; then
+    for c in /share/CACHEDEV1_DATA/.qpkg/container-station/bin/docker /share/CACHEDEV1_DATA/.qpkg/container-station/usr/bin/docker \
+             /var/packages/ContainerManager/target/usr/bin/docker /var/packages/Docker/target/usr/bin/docker \
+             /usr/local/bin/docker /usr/bin/docker; do
+        if [ -x "$c" ]; then DOCKER_BIN=$c; PATH="$(dirname "$c"):$PATH"; export PATH; break; fi
+    done
+fi
 command -v docker >/dev/null || die "Docker is missing. Run this on the machine where Dispatcharr's container runs."
 docker info >/dev/null 2>&1 || die "Docker is installed but not answering. Is the Docker service running?"
 curl -fsS --max-time 10 "$BRIDGE_URL/version" >/dev/null \
@@ -46,10 +78,19 @@ else
 fi
 say "Dispatcharr container: $DISPATCHARR_CONTAINER"
 
-if [ ! -d /etc/cron.d ] || ! { pgrep -x cron || pgrep -x crond || pgrep -f '/usr/sbin/cron'; } >/dev/null 2>&1; then
-    warn "No cron service is running here, so the agent won't run on its own."
-    warn "Install and start cron (e.g. apt install cron), then run this again."
+have_cron_dir=true; [ -d /etc/cron.d ] || have_cron_dir=false
+cron_missing=false
+if ! $have_cron_dir || ! { pgrep -x cron || pgrep -x crond || pgrep -f '/usr/sbin/cron'; } >/dev/null 2>&1; then
+    cron_missing=true
+    warn "No cron service was found here, so the agent can't schedule itself."
+    warn "On a regular Linux machine: install and start cron (e.g. apt install cron), then run this again."
+    warn "On a NAS: the install carries on, and the scheduled tasks to add are listed at the end."
 fi
+no_schedule() {
+    warn "The agent isn't scheduled yet. In your NAS's task scheduler (or crontab), as root, add:"
+    warn "    every minute:    $INSTALL_DIR/agent.sh poll >>$LOG_FILE 2>&1"
+    warn "    every 12 hours:  $INSTALL_DIR/agent.sh dump >>$LOG_FILE 2>&1"
+}
 
 # ---- Install ----
 say "Installing to $INSTALL_DIR"
@@ -64,6 +105,9 @@ BRIDGE_URL=$(printf %q "$BRIDGE_URL")
 SETUP_TOKEN=$(printf %q "$SETUP_TOKEN")
 DISPATCHARR_CONTAINER=$(printf %q "$DISPATCHARR_CONTAINER")
 EOF
+# Only written when needed, so a normal install's agent.conf is the same as ever.
+[ "$LOG_FILE" = /var/log/vod-plex-bridge-agent.log ] || printf 'AGENT_LOG=%s\n' "$(printf %q "$LOG_FILE")" >> "$INSTALL_DIR/agent.conf"
+[ -z "$DOCKER_BIN" ] || printf 'DOCKER_BIN=%s\n' "$(printf %q "$DOCKER_BIN")" >> "$INSTALL_DIR/agent.conf"
 umask 022
 
 cat > "$INSTALL_DIR/agent.sh" <<'AGENT'
@@ -73,7 +117,9 @@ set -uo pipefail
 DIR=$(cd "$(dirname "$0")" && pwd)
 . "$DIR/agent.conf"
 SETUP_URL="$BRIDGE_URL/setup/$SETUP_TOKEN"
-LOG=/var/log/vod-plex-bridge-agent.log
+# agent.conf from older installs has neither of these; the old values are the defaults.
+LOG=${AGENT_LOG:-/var/log/vod-plex-bridge-agent.log}
+if [ -n "${DOCKER_BIN:-}" ]; then PATH="$(dirname "$DOCKER_BIN"):$PATH"; export PATH; fi
 [ -f "$LOG" ] && [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt 1048576 ] && : > "$LOG"
 
 # Older installs used hand-made cron lines that also run the dump. A line counts if it
@@ -124,15 +170,17 @@ curl -fsS --max-time 300 "${args[@]}" "$SETUP_URL/dump" && echo && echo "$(date)
 AGENT
 chmod 755 "$INSTALL_DIR/agent.sh"
 
-cat > "$CRON_FILE" <<EOF
+if $have_cron_dir; then
+    cat > "$CRON_FILE" <<EOF
 # VOD Plex Bridge agent (installed from the bridge's Setup tab). Remove with --uninstall.
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root $INSTALL_DIR/agent.sh poll >>$LOG_FILE 2>&1
 0 */12 * * * root $INSTALL_DIR/agent.sh dump >>$LOG_FILE 2>&1
 EOF
-chmod 644 "$CRON_FILE"
-say "Scheduled: check every minute, full dump every 12 hours ($CRON_FILE)"
+    chmod 644 "$CRON_FILE"
+    say "Scheduled: check every minute, full dump every 12 hours ($CRON_FILE)"
+fi
 
 # Older installs used hand-made cron lines; leave them alone but say so.
 old=$("$INSTALL_DIR/agent.sh" old-crons)
@@ -158,5 +206,6 @@ curl -fsS --max-time 20 -H 'Content-Type: application/json' -X POST "$SETUP_URL/
   \"container\": \"$(esc "$DISPATCHARR_CONTAINER")\", \"old_cron\": $([ -n "$old" ] && echo true || echo false)
 }" >/dev/null || warn "Could not send the result to the bridge"
 
+if $cron_missing; then no_schedule; fi
 $ok || exit 1
 say "All set. Go back to the Setup tab; the Dispatcharr light should be green."

@@ -83,7 +83,7 @@ Every 30 minutes, and in the Daily Run, the bridge asks Plex about each bridge f
 
 The folders you use must match **Plex movie mount root**, **Plex movie category mount root** and **Plex series mount root** in Settings (defaults `/mnt/vod-bridge`, `/mnt/vod-bridge-movies` and `/mnt/vod-bridge-series`).
 
-If Plex or Jellyfin runs in Docker, the mount is made on the host. Add the volume lines the machine card shows (`/mnt/vod-bridge:/mnt/vod-bridge:ro,rslave`), and recreate the container *after* the mount is up. For Unraid, Windows, macOS and NAS boxes, the card shows filled-in manual steps instead of Command B. These are marked untested.
+If Plex or Jellyfin runs in Docker, the mount is made on the host. Add the volume lines the machine card shows (`/mnt/vod-bridge:/mnt/vod-bridge:ro,rslave`), and recreate the container *after* the mount is up. For Unraid, Windows, macOS and NAS boxes (QNAP, Synology or Other NAS), the card shows filled-in manual steps instead of Command B. These are marked untested. On a NAS, Plex or Jellyfin must run as a container, because the NAS's own Plex package can't see the mount. QNAP and Synology have their own entries under **It runs on**, with default folders under `/share/Container` and `/volume1/docker`. If Dispatcharr runs on the NAS, the Setup tab's step 2 has an **Install folder** box and a short note for it. See the [NAS section of INSTALL.md](../INSTALL.md#nas-qnap-synology-and-others).
 
 ---
 
@@ -594,7 +594,7 @@ There's no password reset in the UI. Back up the `/data` folder before you try a
 
 **Current limitations**
 
-- **Only Linux / Proxmox LXC media machines are tested.** Unraid, Windows, macOS and NAS get filled-in manual steps marked untested.
+- **Only Linux / Proxmox LXC media machines are tested.** Unraid, Windows, macOS, QNAP, Synology and other NAS boxes get filled-in manual steps marked untested, including the Dispatcharr agent on a NAS.
 - **One active Dispatcharr at a time.** Standby instances are stored but unused until made primary, and switching between different Dispatcharr servers removes movies the new one doesn't have.
 - **Dead is manual-restore only.** Nothing brings a dead movie back automatically. The "try restoring" note is a hint, not a retry.
 - **Scan Dead is disabled** while it's redesigned.

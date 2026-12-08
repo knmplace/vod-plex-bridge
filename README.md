@@ -179,7 +179,7 @@ See **[INSTALL.md](INSTALL.md)** for the full step-by-step guide with explanatio
 6. **Optional: movie categories.** At the top of the Movies tab, add a category in **Movie Categories** and the bridge creates its own Plex library. Activate with **Auto category** and movies from its provider categories land there. Upgrading from 0.40? Run Command B again for the new mount ([INSTALL.md](INSTALL.md#upgrading-from-040-or-earlier)).
 7. **Pick categories** in the Catalog tab, then activate titles on the Movies and Series tabs.
 
-Each step on the Setup tab turns green once the bridge confirms it worked. Platforms without systemd (Unraid, Windows, macOS, NAS) have manual steps in [INSTALL.md](INSTALL.md).
+Each step on the Setup tab turns green once the bridge confirms it worked. Platforms without systemd (Unraid, Windows, macOS, QNAP, Synology and other NAS boxes) have manual steps, all untested, in [INSTALL.md](INSTALL.md); see the [NAS section](INSTALL.md#nas-qnap-synology-and-others) for QNAP and Synology, including running Dispatcharr's agent there.
 
 > [!IMPORTANT]
 > **Activate a few titles at a time. This app is not built for hoarding a large library.**

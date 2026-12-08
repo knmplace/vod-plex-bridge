@@ -29,6 +29,21 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.47.1] — 2026-12-07
+
+### QNAP and Synology in the Setup tab, and the Dispatcharr agent on a NAS
+
+The Setup tab now has **QNAP** and **Synology** under **It runs on**. Picking one fills in sensible folders for that NAS (`/share/Container/vod-bridge...` on QNAP, `/volume1/docker/vod-bridge...` on Synology) and shows steps worded for Container Station or Container Manager. They tell you to make the folders in File Station, and say clearly that Plex or Jellyfin must run as a **container**: the NAS's own Plex package can't see the mount. **Other NAS (Docker)** keeps the steps it had before.
+
+If Dispatcharr runs on a NAS, step 2 of the Setup tab has a new **Install folder** box (leave it blank for the usual `/opt/vod-plex-bridge`) and a short note, "Dispatcharr on a QNAP, Synology or other NAS?", with the steps. A folder on a data volume survives firmware updates; the agent's log goes in the same folder. The Dispatcharr command also copes better on a NAS: it finds `docker` in the usual QNAP and Synology places, and if the NAS has no cron service it still finishes the install and the first send, then prints the two scheduled tasks to add (every minute and every 12 hours) instead of stopping.
+
+**Upgrading:** nothing changes for installs that are already running. To use the new options, open the Setup tab, set the options, press **Save** and copy the command again. Existing setups keep the same folders, log and schedule as before. The NAS steps are still **untested** on real QNAP and Synology hardware.
+
+### Details
+- Files changed: `app/setup_scripts.py` (`qnap`/`synology` systems and default folders, `dispatcharr_install_dir` answer), `app/setup_templates/dispatcharr.sh` (install folder, agent log and docker path kept in `agent.conf` only when needed, no-cron message, `--uninstall` also finds the folder from the cron line), `app/templates/index.html` (system list, Install folder box, NAS notes and steps), `app/main.py` (version), `tests/test_setup.py`, `INSTALL.md`, `docs/USER_GUIDE.md`, `README.md`.
+
+---
+
 ## [0.47.0] — 2026-11-19
 
 ### Tickets: send us a troubleshooting report from inside the app

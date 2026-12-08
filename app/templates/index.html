@@ -1995,7 +1995,18 @@
                         <div id="setupDispatcharrConn" class="conn-note" style="margin-top:0;"></div>
                         <div class="conn-fields" style="margin-top:0.75rem;">
                             <label class="conn-field"><span>Dispatcharr container name <em>(optional)</em></span><input id="setupDispatcharrContainer" placeholder="found automatically" oninput="setupDirty()"></label>
+                            <label class="conn-field"><span>Install folder <em>(optional)</em></span><input id="setupDispatcharrDir" placeholder="/opt/vod-plex-bridge" oninput="setupDirty()"></label>
                         </div>
+                        <details class="setup-nas-note" style="margin-top:0.5rem;">
+                            <summary class="conn-note" style="cursor:pointer;">Dispatcharr on a QNAP, Synology or other NAS? <span class="setup-untested">untested</span></summary>
+                            <ol class="setup-steps">
+                                <li>Turn on SSH on the NAS (QNAP: <b>Control Panel &rarr; Network &amp; File Services &rarr; Telnet / SSH</b>. Synology: <b>Control Panel &rarr; Terminal &amp; SNMP</b>), then log in over SSH as an administrator and switch to root (<code>sudo -i</code>).</li>
+                                <li>Pick a folder on a data volume, because the system folders are reset by firmware updates: <code>/share/Container/vod-bridge-agent</code> on QNAP, <code>/volume1/docker/vod-bridge-agent</code> on Synology. Type it in <b>Install folder</b> above and click <b>Save</b>.</li>
+                                <li>Paste the command below into the SSH session. The agent is installed in that folder and keeps its log there.</li>
+                                <li>If the command says no cron service was found, add two scheduled tasks that run as root, using the exact lines it prints. Synology: <b>Control Panel &rarr; Task Scheduler &rarr; Create &rarr; Scheduled Task &rarr; User-defined script</b>, one task every minute and one every 12 hours. QNAP has no task scheduler screen: add the two lines to <code>/etc/config/crontab</code> (as <code>* * * * * &lt;line&gt;</code> and <code>0 */12 * * * &lt;line&gt;</code>), then run <code>crontab /etc/config/crontab &amp;&amp; /etc/init.d/crond.sh restart</code>. QNAP may reset this after a firmware update.</li>
+                                <li>Changing the install folder later? Run the command with <code>--uninstall</code> first, then install again.</li>
+                            </ol>
+                        </details>
                         <div class="settings-actions">
                             <button class="btn btn-primary" onclick="saveSetup(this)">Save</button>
                             <span class="settings-msg setup-msg"></span>
@@ -2758,7 +2769,7 @@
         const SETUP_SERVERS = ['plex', 'jellyfin', 'emby'];
         const SETUP_SERVER_NAMES = { plex: 'Plex', jellyfin: 'Jellyfin', emby: 'Emby' };
         const SETUP_OS_OPTIONS = [['linux', 'Linux / Proxmox LXC'], ['unraid', 'Unraid'], ['windows', 'Windows'],
-            ['macos', 'macOS'], ['nas', 'Synology / QNAP / other NAS']];
+            ['macos', 'macOS'], ['qnap', 'QNAP'], ['synology', 'Synology'], ['nas', 'Other NAS (Docker)']];
 
         function setupDirty() { setupFormDirty = true; }
 
@@ -2792,6 +2803,7 @@
         function fillSetupForm(a) {
             document.getElementById('setupBridgeUrl').value = a.bridge_url || '';
             document.getElementById('setupDispatcharrContainer').value = a.dispatcharr_container || '';
+            document.getElementById('setupDispatcharrDir').value = a.dispatcharr_install_dir || '';
             document.getElementById('setupMachines').innerHTML = (a.machines || []).map(setupMachineCard).join('');
             setupFormDirty = false;
             renderSetupFormHints();
@@ -2931,6 +2943,7 @@
             return {
                 bridge_url: document.getElementById('setupBridgeUrl').value.trim(),
                 dispatcharr_container: document.getElementById('setupDispatcharrContainer').value.trim(),
+                dispatcharr_install_dir: document.getElementById('setupDispatcharrDir').value.trim(),
                 machines: setupCards().map(setupCardAnswers),
             };
         }
@@ -2988,7 +3001,7 @@
                 setupOsChanged(select);
             }
             msg.textContent = `Plex at ${r.host} reports ${r.platform || 'an unknown system'}.` +
-                (r.os === 'linux' ? ' Pick Unraid or NAS instead if that is what it runs on.' : '');
+                (r.os === 'linux' ? ' Pick Unraid, QNAP, Synology or Other NAS instead if that is what it runs on.' : '');
             msg.style.color = 'var(--text-secondary)';
         }
 
@@ -3119,6 +3132,10 @@
                     <li>Save each block below as the file named in its first line, then load it with <code>launchctl load -w</code> and the file's path.${setupPre(plists)}</li></ol>`;
             }
             // NAS: no host rclone, so a small rclone container does the mount.
+            const vendor = {
+                qnap: { name: 'QNAP', app: 'Container Station', folder: 'File Station', add: 'In <b>Container Station</b>, open <b>Applications &rarr; Create</b>, paste the service below into the YAML box and start it.', plex: 'In Container Station, open the Plex or Jellyfin container settings (or its YAML) and add these volume lines, then recreate it.' },
+                synology: { name: 'Synology', app: 'Container Manager', folder: 'File Station', add: 'In <b>Container Manager</b>, open <b>Project &rarr; Create</b>, paste the service below into the compose box and start it.', plex: 'In Container Manager, add these volume lines to the Plex or Jellyfin project (or container settings), then recreate it.' },
+            }[a.os] || { name: 'NAS', app: 'Docker', folder: 'the NAS', add: 'Add this service to the stack or compose file next to your media server and start it.', plex: 'Give the Plex or Jellyfin container these volume lines, then recreate it.' };
             const cmd = mounts.map(([name, , url], i) =>
                 `${i === mounts.length - 1 ? 'exec ' : ''}rclone mount :http: /mnt/${name} --http-url ${url} --allow-other ${rcloneFlags(a)}${i === mounts.length - 1 ? '' : ' --daemon &&'}`);
             const compose = `  vod-bridge-rclone:
@@ -3135,10 +3152,17 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
       - >-
         ${mounts.map(([name]) => `fusermount3 -uz /mnt/${name} 2>/dev/null;`).join(' ')}
         ${cmd.join('\n        ')}`;
-            return `<p class="conn-note">NAS / Docker steps ${untested}</p><ol class="setup-steps">
+            const caveat = `<p class="conn-note"><b>Plex or Jellyfin must run as a container.</b> The NAS's own Plex or Jellyfin package can't see a mount made inside a container.</p>`;
+            if (a.os === 'nas') {
+                return `<p class="conn-note">NAS / Docker steps ${untested}</p><ol class="setup-steps">
                 <li>Make the folders on the NAS: ${mounts.map(m => `<code>${escapeHtml(m[1])}</code>`).join(', ')}.</li>
                 <li>Add this service to the stack or compose file next to your media server and start it.${setupPre(compose)}</li>
-                <li>Give the Plex or Jellyfin container these volume lines, then recreate it. The <code>rslave</code> part lets the container see the mount.${setupPre(setupDockerLines(a))}</li></ol>`;
+                <li>Give the Plex or Jellyfin container these volume lines, then recreate it. The <code>rslave</code> part lets the container see the mount.${setupPre(setupDockerLines(a))}</li></ol>${caveat}`;
+            }
+            return `<p class="conn-note">${vendor.name} steps ${untested}</p>${caveat}<ol class="setup-steps">
+                <li>Make the folders (in ${vendor.folder}, or over SSH): ${mounts.map(m => `<code>${escapeHtml(m[1])}</code>`).join(', ')}. SSH is not needed for these steps.</li>
+                <li>${vendor.add}${setupPre(compose)}</li>
+                <li>${vendor.plex} The <code>rslave</code> part lets the container see the mount.${setupPre(setupDockerLines(a))}</li></ol>`;
         }
 
         function renderSetup() {
