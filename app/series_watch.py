@@ -170,8 +170,10 @@ async def watch_list() -> dict:
         if d["listed"]:
             shows.append({k: v for k, v in d.items() if k not in ("candidates", "new_seasons")})
     ev = await (await db.execute(
-        "SELECT e.id, e.series_id, s.name, e.season_number, e.episode_number, e.kind, e.note, e.created_at "
+        "SELECT e.id, e.series_id, s.name, e.season_number, e.episode_number, e.kind, e.note, e.created_at, "
+        "COALESCE(ep.activated, 0) AS activated "
         "FROM series_watch_events e LEFT JOIN series s ON s.id = e.series_id "
+        "LEFT JOIN episodes ep ON ep.id = e.episode_id "
         "ORDER BY e.id DESC LIMIT 20")).fetchall()
     return {"shows": shows, "events": [dict(r) for r in ev], "last_run": _last_run, "today": today}
 
@@ -191,7 +193,7 @@ async def _seen(db, episode_id: int) -> bool:
 
 
 async def run_watch(refresh: bool = True, only: int | None = None) -> dict:
-    """Re-read watched shows' episode lists (Dispatcharr cache, no provider) and act on new
+    """Re-read watched shows' episode lists (Dispatcharr forced refresh) and act on new
     episodes. Safe to call often: handled episodes are never handled twice."""
     if _run_lock.locked():
         return {"status": "busy"}
@@ -207,7 +209,10 @@ async def run_watch(refresh: bool = True, only: int | None = None) -> dict:
             try:
                 d = await compute_show(db, show)
                 if refresh and d["listed"]:
-                    res = await fetch_series_episodes(show["id"])
+                    # force_refresh: Dispatcharr's cached provider-info can lag behind the
+                    # provider for days (VPB-6), so ask it to re-read this show. Only shows
+                    # still "listed" (incomplete or continuing) are fetched, ~6 times a day.
+                    res = await fetch_series_episodes(show["id"], force_refresh=True)
                     if res.get("status") == "ok":
                         out["refreshed"] += 1
                         d = await compute_show(db, show)
@@ -267,8 +272,10 @@ async def get_notifications():
     seen = int(row["value"]) if row and str(row["value"]).isdigit() else 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
     ev = await (await db.execute(
-        "SELECT e.id, e.series_id, s.name, e.season_number, e.episode_number, e.kind, e.note, e.created_at "
+        "SELECT e.id, e.series_id, s.name, e.season_number, e.episode_number, e.kind, e.note, e.created_at, "
+        "COALESCE(ep.activated, 0) AS activated "
         "FROM series_watch_events e LEFT JOIN series s ON s.id = e.series_id "
+        "LEFT JOIN episodes ep ON ep.id = e.episode_id "
         "WHERE e.created_at >= ? ORDER BY e.id DESC LIMIT 50", (cutoff,))).fetchall()
     items = [dict(r, unread=r["id"] > seen) for r in ev]
     return {"items": items, "unread": sum(1 for i in items if i["unread"])}

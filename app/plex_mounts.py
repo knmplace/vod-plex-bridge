@@ -124,7 +124,7 @@ async def _check_mount(client, mount: dict, sections: list[dict], bridge_items: 
             files = [f for f in _files(md) if f.startswith(mount["prefix"])]
             if files:
                 m = _ID_RE.search(files[0].replace("\\", "/"))
-                candidates.append((md.get("addedAt") or 0, md.get("ratingKey"), int(m.group(1)) if m else None))
+                candidates.append((md.get("addedAt") or 0, md.get("ratingKey"), int(m.group(1)) if m else None, files[0]))
         res["plex_items"] += int(mc.get("totalSize", mc.get("size", 0)) or 0)
 
     if not candidates:
@@ -152,8 +152,9 @@ async def _check_mount(client, mount: dict, sections: list[dict], bridge_items: 
         readable = await _file_readable(client, pick[1])
     if readable is False:
         res["state"] = "down"
+        shown = pick[3].replace("\\", "/").rsplit("/", 1)[-1]
         res["reason"] = (f"Plex can't read its files in {mount['root']}. The mount on the Plex "
-                         f"machine is stopped or broken.")
+                         f"machine is stopped or broken, or Plex has an old path for this file: {shown}")
     return res
 
 

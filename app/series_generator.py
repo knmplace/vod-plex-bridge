@@ -68,7 +68,7 @@ def build_episode_nfo(episode, series) -> str:
 
     return f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <episodedetails>
-    <title>{escape_xml(episode["name"] or "")}</title>
+    <title>{escape_xml(clean_episode_title(episode["name"] or "", parse_title(series["name"], series["year"])["title"]))}</title>
     <season>{season}</season>
     <episode>{ep_num}</episode>
     <aired>{escape_xml(episode["air_date"] or "")}</aired>
@@ -78,10 +78,23 @@ def build_episode_nfo(episode, series) -> str:
 """
 
 
+def clean_episode_title(name: str, show_title: str) -> str:
+    """Drop a leading "<Show> - S02E06 - " (or just "S02E06 - ") from an episode title.
+    A provider re-read can return the title with that prefix while a cached copy has none,
+    and the file name must not depend on which one we happened to hold. Keeps the title as
+    is when nothing would be left."""
+    name = (name or "").strip()
+    show = re.escape((show_title or "").strip())
+    pattern = rf"^(?:{show}\s*[-:–]?\s*)?S\d{{1,2}}\s*E\d{{1,3}}\s*[-:–]?\s*" if show else r"^S\d{1,2}\s*E\d{1,3}\s*[-:–]?\s*"
+    cleaned = re.sub(pattern, "", name, count=1, flags=re.IGNORECASE).strip()
+    return cleaned or name
+
+
 def build_synthetic_episode_filename(episode, series) -> str:
     """f"{show_clean} - S{season:02d}E{episode:02d} - {title_clean} [{episode_id}].{ext}" """
-    show_clean = sanitize_filename(parse_title(series["name"], series["year"])["title"])
-    title_clean = sanitize_filename(episode["name"] or "")
+    show_title = parse_title(series["name"], series["year"])["title"]
+    show_clean = sanitize_filename(show_title)
+    title_clean = sanitize_filename(clean_episode_title(episode["name"] or "", show_title))
     season = episode["season_number"] or 0
     ep_num = episode["episode_number"] or 0
     ext = episode["container_extension"] if "container_extension" in episode.keys() else ""
@@ -149,6 +162,15 @@ async def write_episode_nfo_batch(series, category, episodes: list, overwrite: b
             filename = build_synthetic_episode_filename(episode, series)
             base_name = os.path.splitext(filename)[0]
             nfo_path = os.path.join(season_dir, f"{base_name}.nfo")
+
+            # An earlier write under another name for this episode (same [id]) is stale.
+            suffix = f" [{episode['id']}].nfo"
+            try:
+                for old in os.listdir(season_dir):
+                    if old.endswith(suffix) and old != os.path.basename(nfo_path):
+                        os.remove(os.path.join(season_dir, old))
+            except OSError as e:
+                logger.warning("Could not clear old NFO for episode %s: %s", episode["id"], e)
 
             if overwrite or not os.path.exists(nfo_path):
                 try:

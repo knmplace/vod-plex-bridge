@@ -29,6 +29,43 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.47.4] — 2026-12-08
+
+This release rolls up the 0.47.2 and 0.47.3 changes. Those two were built and tested on a live bridge but never published on their own: while checking 0.47.3 we found the 0.47.2 refresh brought in the long episode titles behind the file-name problem below, so all three ship together as 0.47.4.
+
+### New episodes are now picked up when the provider has them
+
+Series Watch used to read Dispatcharr's saved copy of each show's episode list. That copy can be days out of date, so an episode that had already aired could be missing from the bridge and never auto-added. Series Watch now asks Dispatcharr to re-read each show that is still being watched (continuing shows and shows with missing episodes) before it checks for new episodes. This is a few requests per day, and only for the shows on the watch list.
+
+- **Before:** a newly aired episode (Maigret S02E06) was not in the catalog and was never auto-added.
+- **After:** the next watch run found it, queued it, and the watch list showed every show as up to date.
+
+### Series Watch activity shows what happened to an episode
+
+An episode the watch added used to read "Queued" in Recent activity and in the header bell forever, even after it was activated. Those lines now check the episode's current state and change to "Activated" once the episode is ready.
+
+- **Before:** an episode that was already activated still read "Queued".
+- **After:** the same line reads "Activated".
+
+### New episodes keep one file name
+
+With the refresh above, a new episode's title can arrive as "Show - S02E06 - Title". The episode's info file (.nfo) was saved under that long name, while its video later showed under the short name, so the two no longer matched in Plex. The bridge now strips the "Show - S02E06 - " part before naming either file, and rewriting an episode clears any older info file saved under another name.
+
+- **Before:** `Maigret - S02E06 - Maigret - S02E06 - The Yellow Dog (2) [id].nfo`
+- **After:** `Maigret - S02E06 - The Yellow Dog (2) [id].nfo`, the same pattern as the other episodes.
+
+Episodes already saved under a long name are fixed the next time their show's files are rewritten (for example by Reactivate).
+
+### The Plex mount warning names the file
+
+When the red "Plex can't see some bridge titles" banner appears, it now says which file Plex failed to open, so you can tell a broken mount from one stale title.
+
+### Details
+- Files changed: `app/series_watch.py` (forced refresh, live activation state), `app/series_generator.py` (`clean_episode_title`, stale NFO cleanup), `app/plex_mounts.py` (file name in the warning), `app/templates/index.html` (Activated wording), `app/main.py` (version).
+- Tests: new tests for the forced refresh, the live activation state and the file naming (`tests/test_series_watch.py`, `tests/test_episode_filenames.py`). The naming tests failed before the fix and pass after. Full suite: 127 passed, 1 failed; the failure is `test_windows_mounts_are_drive_paths`, which also fails without these changes.
+
+---
+
 ## [0.47.1] — 2026-12-07
 
 ### QNAP and Synology in the Setup tab, and the Dispatcharr agent on a NAS

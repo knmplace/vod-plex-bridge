@@ -3960,6 +3960,9 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
         // --- Series Watch List ---
         const WATCH_MODE = {auto: 'Add automatically', notify: 'Notify only', off: 'Off'};
         const WATCH_KIND = {auto_added: 'Queued', new_available: 'Available', no_category: 'Needs a library', new_season: 'New season'};
+        // A queued episode is shown as Activated once the queue worker has finished it.
+        function watchNote(e) { return (e.kind === 'auto_added' && e.activated) ? String(e.note || '').replace('queued for activation', 'activated') : (e.note || ''); }
+        function watchKindLabel(e) { return (e.kind === 'auto_added' && e.activated) ? 'Activated' : (WATCH_KIND[e.kind] || e.kind); }
         function watchDate(d) {
             if (!d) return '';
             const dt = new Date(d + 'T00:00:00');
@@ -4008,7 +4011,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             const ev = data.events || [];
             document.getElementById('seriesWatchEvents').innerHTML = ev.length
                 ? '<div style="font-weight:600;margin-bottom:0.2rem;">Recent activity</div>' + ev.slice(0, 8).map(e =>
-                    `<div>${escapeHtml((e.created_at || '').slice(0, 16).replace('T', ' '))} &middot; ${escapeHtml(e.name || '')} &middot; ${WATCH_KIND[e.kind] || e.kind}: ${escapeHtml(e.note || '')}</div>`).join('')
+                    `<div>${escapeHtml((e.created_at || '').slice(0, 16).replace('T', ' '))} &middot; ${escapeHtml(e.name || '')} &middot; ${watchKindLabel(e)}: ${escapeHtml(watchNote(e))}</div>`).join('')
                 : '';
         }
         async function setWatchMode(seriesId, mode) {
@@ -6698,7 +6701,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
                 document.getElementById('bellDrop').innerHTML = (r.items || []).map(i =>
                     '<div class="bell-item' + (i.unread ? ' unread' : '') + '" onclick="switchTab(&#39;series&#39;)">' +
                     '<b>' + esc(i.name || 'Show') + '</b>' + (i.season_number != null ? ' S' + String(i.season_number).padStart(2, '0') + 'E' + String(i.episode_number).padStart(2, '0') : '') +
-                    ' - ' + esc(BELL_LABEL[i.kind] || i.kind) + '<small>' + esc(i.note || '') + ' ' + esc((i.created_at || '').slice(0, 16).replace('T', ' ')) + '</small></div>'
+                    ' - ' + esc(BELL_LABEL[i.kind] || i.kind) + '<small>' + esc(watchNote(i)) + ' ' + esc((i.created_at || '').slice(0, 16).replace('T', ' ')) + '</small></div>'
                 ).join('') || '<div class="bell-empty">Nothing new in the last 30 days.</div>';
             } catch (e) {}
         }

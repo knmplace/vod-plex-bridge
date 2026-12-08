@@ -125,6 +125,54 @@ def test_run_watch_queues_new_episode_once(fresh_db, tmdb, monkeypatch):
     asyncio.run(run())
 
 
+def test_run_watch_forces_dispatcharr_refresh_for_listed_shows(fresh_db, tmdb, monkeypatch):
+    """VPB-6: Dispatcharr's cached provider-info can be stale, so the watch must ask for a refresh."""
+    calls = []
+
+    async def run():
+        await database.init_db()
+        db = await database.get_db()
+        await db.execute("INSERT INTO series_categories (id, name, strm_folder) VALUES (1, 'TV', 'TV')")
+        await _show(db, 1, "continuing")
+        await _ep(db, 1, 1, 1, 1, activated=1)
+        await db.commit()
+        tmdb[("100", 1)] = [(1, "2026-09-01")]
+
+        async def spy_fetch(series_id, **kw):
+            calls.append((series_id, kw.get("force_refresh", False)))
+            return {"status": "ok"}
+        import series_scraper
+        monkeypatch.setattr(series_scraper, "fetch_series_episodes", spy_fetch)
+        await series_watch.run_watch()
+
+    asyncio.run(run())
+    assert calls == [(1, True)]
+
+
+def test_events_report_live_activation_state(fresh_db, tmdb):
+    """A 'queued' event must show as activated once the queue worker has activated the episode."""
+    async def run():
+        await database.init_db()
+        db = await database.get_db()
+        await db.execute("INSERT INTO series_categories (id, name, strm_folder) VALUES (1, 'TV', 'TV')")
+        await _show(db, 1, "continuing")
+        await _ep(db, 1, 1, 1, 1, activated=1)
+        await _ep(db, 2, 1, 1, 2, activated=0)
+        await _ep(db, 3, 1, 1, 3, activated=1)
+        await _event_row(db, 1, 2, 2)
+        await _event_row(db, 1, 3, 3)
+        await db.commit()
+        by_ep = {e["episode_number"]: e for e in (await series_watch.watch_list())["events"]}
+        assert by_ep[2]["activated"] == 0 and by_ep[3]["activated"] == 1
+        notif = {i["episode_number"]: i for i in (await series_watch.get_notifications())["items"]}
+        assert notif[2]["activated"] == 0 and notif[3]["activated"] == 1
+    asyncio.run(run())
+
+
+async def _event_row(db, sid, eid, num):
+    await series_watch._event(db, sid, eid, 1, num, "auto_added", f"S01E{num:02d} queued for activation")
+
+
 def test_notify_mode_and_no_library_only_report(fresh_db, tmdb, monkeypatch):
     async def run():
         await database.init_db()
