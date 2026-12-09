@@ -90,15 +90,62 @@ async def _set_locations(section: dict, locations: list[str]):
             raise
 
 
+def _contains(parent: str, path: str) -> bool:
+    sep = "\\" if is_windows_path(parent) else "/"
+    return path.startswith(parent.rstrip(sep) + sep)
+
+
 async def add_location(section_id: int, path: str) -> bool:
     section = await _get_section(section_id)
     if not section:
         raise ValueError(f"Plex library {section_id} not found")
     if path in section["locations"]:
         return False
+    parent = next((p for p in section["locations"] if _contains(p, path)), None)
+    if parent:
+        # Plex already scans it; adding it again makes Plex index every file twice.
+        logger.warning("Plex: not adding %s to library %s (%s), it is inside %s",
+                       path, section_id, section["title"], parent)
+        return False
     await _set_locations(section, section["locations"] + [path])
     logger.info("Plex: added %s to library %s (%s)", path, section_id, section["title"])
     return True
+
+
+async def link_category(section_id: int, path: str, kind: str, others: list) -> tuple[list, str]:
+    """Put a category folder on a library. When the library also has the folder that holds all
+    the category folders, swap that one out: with both, Plex indexes every file twice and can take
+    a category folder for a show. `others` is (name, folder as Plex sees it, section) for the other
+    categories. Returns (folders added, a note for the user)."""
+    section = await _get_section(section_id)
+    if not section:
+        raise ValueError(f"Plex library {section_id} not found")
+    root = PLEX_MOVIE_CATEGORY_MOUNT_ROOT if kind == "movie" else PLEX_SERIES_MOUNT_ROOT
+    locations = section["locations"]
+    keep = [p for p in locations if p.rstrip("/\\") != root.rstrip("/\\")]
+    title = section["title"]
+    if len(keep) == len(locations):
+        if await add_location(section_id, path):
+            return [path], ""
+        parent = next((p for p in locations if _contains(p, path)), None)
+        return [], f"Plex library '{title}' already includes {parent}, so nothing was added." if parent else ""
+
+    # Taking the whole folder out would hide any category that has no folder of its own anywhere.
+    listed = {p for s in await list_sections(kind) for p in s["locations"]}
+    stranded = [name for name, folder, sec in others if sec != section_id and folder not in listed]
+    if stranded:
+        return [], (f"Plex library '{title}' includes {root}, which holds every category folder. It was "
+                    f"left in place because these categories have no Plex library of their own: "
+                    f"{', '.join(stranded)}. Give each one a library, then press Sync Plex Folders.")
+    added = []
+    for folder in [path] + [folder for _, folder, sec in others if sec == section_id]:
+        if folder not in keep and not any(_contains(p, folder) for p in keep):
+            keep.append(folder)
+            added.append(folder)
+    await _set_locations(section, keep)
+    logger.info("Plex: library %s (%s): removed %s, added %s", section_id, title, root, added)
+    return added, (f"Plex library '{title}': removed the folder {root} and kept the category folders, "
+                   f"so nothing is listed twice.")
 
 
 async def remove_location(section_id: int, path: str, delete_if_empty: bool = False):

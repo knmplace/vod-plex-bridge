@@ -341,11 +341,26 @@ Series are activated **per episode** and grouped into **series categories**. Eac
    - choose an existing library.
 
    If you set neither, the category uses the **Series library ID (fallback)** from Settings.
-3. **Sync Plex Folders** makes sure each category's folder and library are lined up.
+3. **Sync Plex Folders** makes sure each category's folder and library are lined up. It also repairs a library that still has the whole series folder (below).
 
 The category table shows each category's name, STRM folder, Plex library, **Active Shows** (shows with at least one active episode) and **Active Episodes**. Click a row to see the active shows in that library.
 
-Because each category is its own folder under the series mount, one rclone series mount covers all of them. In Plex, add one library per category, each pointed at its own sub-folder of `/mnt/vod-bridge-series`.
+Because each category is its own folder under the series mount, one rclone series mount covers all of them.
+
+**Which folders go in a Plex library:** the category folders, never `/mnt/vod-bridge-series` itself.
+
+```
+series                        <- NOT a folder in the Plex library
+├── Crime                     <- category folder: add to the library
+│   ├── Show A (2003)         <- one show
+│   ├── Show A Sydney (2023)  <- a separate show
+│   └── Show B (2012)
+└── Kids                      <- category folder: add to the library
+    ├── Show C (1993)
+    └── Show D (2022)
+```
+
+You can give each category its own library, or pick one library for several categories. In one shared library, Plex lists all their shows together. If a library has the whole series folder and you pick it for a category, the bridge removes that folder, keeps the category folders and tells you. It leaves it in place while any category has no library of its own.
 
 **Browse Series**
 

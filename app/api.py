@@ -4036,7 +4036,8 @@ async def update_movie_category(category_id: int, request: Request):
             return JSONResponse(status_code=400, content={"error": f"Folder '{strm_folder}' is already used by another category"})
     if strm_folder != existing["strm_folder"] or str(requested_section) != str(existing["plex_library_section"]):
         warning = await _detach_category_from_plex(existing, kind="movie")
-        section, created, attach_warning = await _attach_category_to_plex(name, strm_folder, requested_section, kind="movie")
+        section, created, attach_warning = await _attach_category_to_plex(
+            name, strm_folder, requested_section, kind="movie", category_id=category_id)
         warning = warning or attach_warning
 
     await db.execute(
@@ -4097,24 +4098,44 @@ async def assign_movie_category(request: Request):
     return {"status": "ok", "updated": len(movie_ids), "moved": len(moved)}
 
 
-@router.post("/movie-categories/sync-plex")
-async def sync_movie_categories_to_plex():
-    """Make sure every linked movie category's folder is a location on its Plex library."""
+async def _other_categories(kind: str, strm_folder: str, category_id=None) -> list:
+    """(name, folder as Plex sees it, linked section) for every other category of this kind."""
+    table = "user_movie_categories" if kind == "movie" else "series_categories"
+    db = await get_db()
+    rows = await (await db.execute(f"SELECT * FROM {table}")).fetchall()
+    return [(c["name"], plex_libraries.category_location(c["strm_folder"], kind), c["plex_library_section"])
+            for c in rows if c["strm_folder"] != strm_folder and c["id"] != category_id]
+
+
+async def _sync_category_folders(kind: str):
     if not plex_libraries.configured():
         return JSONResponse(status_code=400, content={"error": "Plex is not configured"})
+    table = "user_movie_categories" if kind == "movie" else "series_categories"
     db = await get_db()
-    rows = await (await db.execute("SELECT * FROM user_movie_categories")).fetchall()
-    added, errors = [], []
+    rows = await (await db.execute(f"SELECT * FROM {table}")).fetchall()
+    names = {plex_libraries.category_location(c["strm_folder"], kind): c["name"] for c in rows}
+    added, errors, notes = [], [], []
     for cat in rows:
+        if kind == "show":
+            os.makedirs(os.path.join(STRM_SERIES_OUTPUT_DIR, cat["strm_folder"]), exist_ok=True)
         if cat["plex_library_section"] in (None, 999):
             continue
         try:
-            if await plex_libraries.add_location(cat["plex_library_section"],
-                                                 plex_libraries.category_location(cat["strm_folder"], "movie")):
-                added.append(cat["name"])
+            paths, note = await plex_libraries.link_category(
+                cat["plex_library_section"], plex_libraries.category_location(cat["strm_folder"], kind),
+                kind, await _other_categories(kind, cat["strm_folder"]))
+            added += [names.get(p, p) for p in paths]
+            if note and note not in notes:
+                notes.append(note)
         except Exception as e:
             errors.append(f"{cat['name']}: {plex_libraries.describe_error(e)}")
-    return {"added": added, "errors": errors}
+    return {"added": added, "errors": errors, "notes": notes}
+
+
+@router.post("/movie-categories/sync-plex")
+async def sync_movie_categories_to_plex():
+    """Make sure every linked movie category's folder is a location on its Plex library."""
+    return await _sync_category_folders("movie")
 
 
 @router.get("/series/categories")
@@ -4146,7 +4167,8 @@ def _clean_strm_folder(value: str) -> str:
     return sanitize_filename((value or "").strip().strip("/\\"))
 
 
-async def _attach_category_to_plex(name: str, strm_folder: str, section, kind: str = "show") -> tuple[int, int, str]:
+async def _attach_category_to_plex(name: str, strm_folder: str, section, kind: str = "show",
+                                   category_id: int | None = None) -> tuple[int, int, str]:
     """Returns (section_id, created_flag, warning). 999 means not linked to Plex."""
     if section in (None, "", 999, "999") or not plex_libraries.configured():
         return 999, 0, ""
@@ -4155,8 +4177,9 @@ async def _attach_category_to_plex(name: str, strm_folder: str, section, kind: s
         if str(section) == "new":
             prefs = plex_libraries.MOVIE_PREFS if kind == "movie" else None
             return await plex_libraries.create_section(name, path, kind=kind, prefs=prefs), 1, ""
-        await plex_libraries.add_location(int(section), path)
-        return int(section), 0, ""
+        _, note = await plex_libraries.link_category(
+            int(section), path, kind, await _other_categories(kind, strm_folder, category_id))
+        return int(section), 0, note
     except Exception as e:
         logger.warning("Plex library setup failed for category %s: %s", name, plex_libraries.describe_error(e))
         return (999 if str(section) == "new" else int(section)), 0, f"Plex library not updated: {plex_libraries.describe_error(e)}"
@@ -4229,7 +4252,8 @@ async def update_series_category(category_id: int, request: Request):
                 os.rename(old_dir, new_dir)
         os.makedirs(new_dir, exist_ok=True)
         warning = await _detach_category_from_plex(existing)
-        section, created, attach_warning = await _attach_category_to_plex(name, strm_folder, requested_section)
+        section, created, attach_warning = await _attach_category_to_plex(
+            name, strm_folder, requested_section, category_id=category_id)
         warning = warning or attach_warning
 
     await db.execute(
@@ -4271,21 +4295,7 @@ async def delete_series_category(category_id: int):
 @router.post("/series/categories/sync-plex")
 async def sync_series_categories_to_plex():
     """Make sure every linked category's folder is a location on its Plex library."""
-    if not plex_libraries.configured():
-        return JSONResponse(status_code=400, content={"error": "Plex is not configured"})
-    db = await get_db()
-    rows = await (await db.execute("SELECT * FROM series_categories")).fetchall()
-    added, errors = [], []
-    for cat in rows:
-        os.makedirs(os.path.join(STRM_SERIES_OUTPUT_DIR, cat["strm_folder"]), exist_ok=True)
-        if cat["plex_library_section"] in (None, 999):
-            continue
-        try:
-            if await plex_libraries.add_location(cat["plex_library_section"], plex_libraries.category_location(cat["strm_folder"])):
-                added.append(cat["name"])
-        except Exception as e:
-            errors.append(f"{cat['name']}: {plex_libraries.describe_error(e)}")
-    return {"added": added, "errors": errors}
+    return await _sync_category_folders("show")
 
 
 @router.post("/series/scrape")

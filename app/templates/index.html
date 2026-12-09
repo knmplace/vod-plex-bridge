@@ -4065,6 +4065,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             const res = await fetchJSON('/api/series/categories/sync-plex', {method: 'POST'});
             if (res.error) { alert(res.error); return; }
             const lines = [`Added to Plex: ${res.added.length ? res.added.join(', ') : 'nothing (already in sync)'}`];
+            lines.push(...(res.notes || []));
             if (res.errors.length) lines.push('Errors:\n' + res.errors.join('\n'));
             alert(lines.join('\n\n'));
             loadSeriesCategories();
@@ -4210,6 +4211,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             const res = await fetchJSON('/api/movie-categories/sync-plex', {method: 'POST'});
             if (res.error) { alert(res.error); return; }
             const lines = [`Added to Plex: ${res.added.length ? res.added.join(', ') : 'nothing (already in sync)'}`];
+            lines.push(...(res.notes || []));
             if (res.errors.length) lines.push('Errors:\n' + res.errors.join('\n'));
             alert(lines.join('\n\n'));
             loadMovieCategories();

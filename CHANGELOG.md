@@ -29,6 +29,48 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.47.6] — 2026-12-09
+
+This release comes from a user's report of wrong show information in Plex (ticket VPB-12). The bridge does not change video files or edit titles, posters or descriptions inside Plex, but two things it did could lead Plex to the wrong information.
+
+### Plex libraries no longer hold the series folder and its category folders together
+
+**What happened:** if a Plex library already had the bridge's whole series folder and you then picked that library for your series categories, the bridge added each category folder on top.
+
+**Why it matters:** Plex scanned every file twice. From the top folder it could also take a category folder for a show, and group several different shows under the category's name.
+
+**How it works now:** a library holds the category folders, never the folder above them. Plex looks inside each category folder and sees each show on its own, however you name the category.
+
+```
+series                        <- NOT a folder in the Plex library
+├── Crime                     <- category folder: add to the library
+│   ├── Show A (2003)         <- one show
+│   ├── Show A Sydney (2023)  <- a separate show
+│   └── Show B (2012)
+└── Kids                      <- category folder: add to the library
+    ├── Show C (1993)
+    └── Show D (2022)
+```
+
+- Picking an existing library for a category adds that category's folder and, if the library has the folder above it, removes that one. The app tells you when it does.
+- To repair a library you already have, press **Sync Plex Folders** on the Series tab. Nothing changes at startup.
+- Nothing is removed while a category has no Plex library of its own, because it might only appear through the top folder. The message names the category.
+- Only the bridge's own top folder is ever removed. Your other folders in the library are not touched.
+- The same applies to movie categories and the movie-category folder.
+- Plex may rescan the shows in a library after its folders change.
+
+You can put several categories in one Plex library, or give each its own. In one library, Plex shows all their shows in a single list. Use separate libraries if you want to browse them separately.
+
+### Episode names no longer repeat the show name
+
+**What happened:** some providers name episodes like `EN - Show (US) - S01E01 - Title`. The bridge only removed a plain `Show - S01E01 - ` prefix, so the file became `Show - S01E01 - EN - Show (US) - S01E01 - Title`, and Plex could show that as the episode title.
+
+**How it works now:** the file is `Show - S01E01 - Title`. Episodes you already activated are renamed when the app restarts, and Plex picks up the new names on its next library scan.
+
+**To update:** pull the new image and recreate the container. Then press **Sync Plex Folders** once. No Setup tab commands need to be run again.
+
+---
+
 ## [0.47.5] — 2026-12-08
 
 This release comes from a first real QNAP install (tickets VPB-7 to VPB-10) and from a stale date on the Watch List. Setting up on a NAS turned up one bug that stopped the agent from ever sending anything, and several places where the app said "worked" or showed nothing without saying why.

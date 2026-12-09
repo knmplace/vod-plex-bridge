@@ -79,13 +79,15 @@ def build_episode_nfo(episode, series) -> str:
 
 
 def clean_episode_title(name: str, show_title: str) -> str:
-    """Drop a leading "<Show> - S02E06 - " (or just "S02E06 - ") from an episode title.
+    """Drop a leading "<Show> - S02E06 - " (or just "S02E06 - ") from an episode title, also
+    when the provider puts its own tag around the show ("EN - <Show> (US) - S02E06 - ").
     A provider re-read can return the title with that prefix while a cached copy has none,
     and the file name must not depend on which one we happened to hold. Keeps the title as
     is when nothing would be left."""
     name = (name or "").strip()
     show = re.escape((show_title or "").strip())
-    pattern = rf"^(?:{show}\s*[-:–]?\s*)?S\d{{1,2}}\s*E\d{{1,3}}\s*[-:–]?\s*" if show else r"^S\d{1,2}\s*E\d{1,3}\s*[-:–]?\s*"
+    tag, extra = r"(?:[A-Z0-9]{2,5}\s*[-|:]\s*)?", r"(?:\s*\([^)]*\))*"
+    pattern = rf"^(?:(?-i:{tag}){show}{extra}\s*[-:–]?\s*)?S\d{{1,2}}\s*E\d{{1,3}}\s*[-:–]?\s*" if show else r"^S\d{1,2}\s*E\d{1,3}\s*[-:–]?\s*"
     cleaned = re.sub(pattern, "", name, count=1, flags=re.IGNORECASE).strip()
     return cleaned or name
 

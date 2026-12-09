@@ -29,7 +29,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 import log_ring
 log_ring.install()
 
-APP_VERSION = "0.47.5"
+APP_VERSION = "0.47.6"
 
 
 async def _restore_strm_files():
@@ -67,7 +67,8 @@ async def _restore_series_files():
     """Regenerate Series/Season folders + NFOs for activated episodes missing from disk."""
     import os
     from database import get_db
-    from series_generator import write_tvshow_and_season_dirs, write_episode_nfo_batch, get_series_folder_name
+    from series_generator import (write_tvshow_and_season_dirs, write_episode_nfo_batch, get_series_folder_name,
+                                  build_synthetic_episode_filename)
     from config import STRM_SERIES_OUTPUT_DIR
 
     db = await get_db()
@@ -92,12 +93,18 @@ async def _restore_series_files():
 
         folder_name = get_series_folder_name(series)
         series_path = os.path.join(STRM_SERIES_OUTPUT_DIR, category["strm_folder"], folder_name)
-        if os.path.isdir(series_path):
+        ep_rows = await db.execute("SELECT * FROM episodes WHERE series_id = ? AND activated = 1", (series_id,))
+        # Only the NFOs that are absent under their current name (new folder, or a renamed episode).
+        episodes = [
+            e for e in (dict(r) for r in await ep_rows.fetchall())
+            if not os.path.exists(os.path.join(
+                series_path, f"Season {e['season_number'] or 0:02d}",
+                os.path.splitext(build_synthetic_episode_filename(e, series))[0] + ".nfo"))
+        ]
+        if os.path.isdir(series_path) and not episodes:
             continue
 
         await write_tvshow_and_season_dirs(series, category)
-        ep_rows = await db.execute("SELECT * FROM episodes WHERE series_id = ? AND activated = 1", (series_id,))
-        episodes = [dict(r) for r in await ep_rows.fetchall()]
         await write_episode_nfo_batch(series, category, episodes)
         restored += 1
 
