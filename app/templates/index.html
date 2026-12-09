@@ -1445,6 +1445,7 @@
                                     </select>
                                     <input type="text" class="search-input" id="catSearch" style="margin-bottom:0;" placeholder="Search categories..." oninput="renderCategoryGrid()">
                                 </div>
+                                <p class="conn-note" id="catNoCountsNote" style="display:none;margin:0 0 0.6rem;color:var(--warning);">Every category here shows 0 movies. The list of which movies are in each category comes from the Dispatcharr agent, and it hasn't sent one yet. In <b>Settings &rarr; Setup</b>, run the Step 2 command on the machine that runs Dispatcharr, wait for "Last lists received", then press <b>Reload Categories</b>. <button class="btn btn-outline" style="margin-left:0.4rem;font-size:0.78rem;padding:0.2rem 0.5rem;" onclick="switchTab('settings');showSettingsSection('setup')">Open Setup</button></p>
                                 <div class="cat-grid" id="categoryGrid" style="max-height:300px;overflow-y:auto;">
                                     <div class="empty-state">Click Reload Categories to load.</div>
                                 </div>
@@ -3152,7 +3153,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
       - >-
         ${mounts.map(([name]) => `fusermount3 -uz /mnt/${name} 2>/dev/null;`).join(' ')}
         ${cmd.join('\n        ')}`;
-            const caveat = `<p class="conn-note"><b>Plex or Jellyfin must run as a container.</b> The NAS's own Plex or Jellyfin package can't see a mount made inside a container.</p>`;
+            const caveat = `<p class="conn-note"><b>Plex or Jellyfin in a container is the setup we have tested.</b> The NAS's own Plex or Jellyfin package (not a container) may also work, but only if the mount made by the rclone container shows up in the NAS's own folders. To check, run <code>ls</code> on the movie folder in an SSH session: if the movie file names are listed there, the package can read it. If the folder is empty while the rclone container is running, the package can't see the mount, and it would need to run as a container.</p>`;
             if (a.os === 'nas') {
                 return `<p class="conn-note">NAS / Docker steps ${untested}</p><ol class="setup-steps">
                 <li>Make the folders on the NAS: ${mounts.map(m => `<code>${escapeHtml(m[1])}</code>`).join(', ')}.</li>
@@ -3622,8 +3623,14 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             return null;
         }
 
+        // True when categories loaded but none has a movie behind it: the agent's lists never arrived.
+        function categoriesHaveNoCounts(cats) {
+            return cats.length > 0 && cats.every(c => !(c.movie_count > 0));
+        }
+
         function renderCategoryGrid() {
             const container = document.getElementById('categoryGrid');
+            document.getElementById('catNoCountsNote').style.display = categoriesHaveNoCounts(allCategories) ? '' : 'none';
             const search = (document.getElementById('catSearch').value || '').toLowerCase();
             const langVal = document.getElementById('langFilter').value;
 

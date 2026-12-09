@@ -143,8 +143,30 @@ old_crons() {
 }
 if [ "${1:-}" = "old-crons" ]; then old_crons; exit 0; fi
 
-exec 9>"$DIR/.lock"
-flock -n 9 || exit 0   # a dump is already running
+# Only one run at a time. flock is the usual way, but QNAP and some other NAS shells don't have it
+# (and quietly skipping the run there meant nothing was ever sent), so fall back to a lock folder.
+LOCKDIR=""
+cleanup() {
+    [ -z "${out:-}" ] || rm -rf "$out"
+    [ -z "$LOCKDIR" ] || rm -rf "$LOCKDIR"
+}
+trap cleanup EXIT
+if [ -z "${AGENT_NO_FLOCK:-}" ] && command -v flock >/dev/null 2>&1; then
+    exec 9>"$DIR/.lock"
+    flock -n 9 || exit 0   # a dump is already running
+else
+    lockdir="$DIR/.lockdir"
+    if ! mkdir "$lockdir" 2>/dev/null; then
+        holder=$(cat "$lockdir/pid" 2>/dev/null || true)
+        if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+            exit 0     # a dump is already running
+        fi
+        rm -rf "$lockdir"   # the last run died without cleaning up
+        mkdir "$lockdir" 2>/dev/null || exit 0
+    fi
+    LOCKDIR=$lockdir
+    echo $$ > "$lockdir/pid"
+fi
 
 if [ "${1:-poll}" = "poll" ]; then
     # Sent each minute so the Setup tab's old-cron note clears once those lines are removed.
@@ -158,7 +180,6 @@ fi
 curl -fsS --max-time 30 "$SETUP_URL/dump_mappings.sh" -o "$DIR/dump_mappings.sh.new" \
     && mv -f "$DIR/dump_mappings.sh.new" "$DIR/dump_mappings.sh"
 out=$(mktemp -d)
-trap 'rm -rf "$out"' EXIT
 DISPATCHARR_CONTAINER="$DISPATCHARR_CONTAINER" BRIDGE_DATA_DIR="$out" bash "$DIR/dump_mappings.sh" || {
     echo "$(date): dump failed"; exit 1; }
 args=()
@@ -193,9 +214,15 @@ fi
 # ---- First dump + report ----
 say "Running the first dump (this can take a minute)"
 ok=true
-if "$INSTALL_DIR/agent.sh" dump | tee -a "$LOG_FILE"; then
+# Judge the first dump by the agent's own "dump sent" line. The agent exits 0 when it skips a run
+# (for example when another one is running), so its exit code alone would report success.
+first_out=$(mktemp)
+"$INSTALL_DIR/agent.sh" dump 2>&1 | tee -a "$LOG_FILE" "$first_out" || true
+if grep -q "dump sent" "$first_out"; then
+    rm -f "$first_out"
     say "Dump sent to the bridge"
 else
+    rm -f "$first_out"
     ok=false
     warn "The first dump failed; see the output above and $LOG_FILE"
 fi

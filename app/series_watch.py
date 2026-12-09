@@ -66,9 +66,17 @@ async def _active_shows(db, only: int | None = None) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-async def _tmdb_view(show: dict, season_numbers) -> tuple[dict, dict | None]:
+def _next_air_of(payload: dict | None) -> dict | None:
+    n = (payload or {}).get("next_episode_to_air")
+    if n and n.get("air_date"):
+        return {"date": n["air_date"], "season": n.get("season_number"), "episode": n.get("episode_number")}
+    return None
+
+
+async def _tmdb_view(show: dict, season_numbers, today: str | None = None) -> tuple[dict, dict | None]:
     """({season: {episode_number: air_date}} for the given seasons, next_episode_to_air).
     Empty when TMDB cannot answer; the watcher then relies on the bridge's own dates."""
+    today = today or _today()
     seasons: dict[int, dict[int, str | None]] = {}
     nxt = None
     tid = show.get("tmdb_id")
@@ -78,10 +86,17 @@ async def _tmdb_view(show: dict, season_numbers) -> tuple[dict, dict | None]:
         payload = await tmdb_local.fetch_title_payload("tv", tid, count=False)
     except Exception:
         payload = None
-    if payload:
-        n = payload.get("next_episode_to_air")
-        if n and n.get("air_date"):
-            nxt = {"date": n["air_date"], "season": n.get("season_number"), "episode": n.get("episode_number")}
+    nxt = _next_air_of(payload)
+    if nxt and nxt["date"][:10] < today:
+        # The stored show record is reused for months, so its "next episode" can be long past.
+        # Ask TMDB once for a fresh copy (it is stored, so this happens once per show), and never
+        # show a date that has already gone by.
+        try:
+            nxt = _next_air_of(await tmdb_local.fetch_title_payload("tv", tid, use_store=False, count=False))
+        except Exception:
+            nxt = None
+        if nxt and nxt["date"][:10] < today:
+            nxt = None
     for sn in season_numbers:
         try:
             eps = await tmdb_local.fetch_season(tid, sn)
@@ -108,7 +123,7 @@ async def compute_show(db, show: dict, today: str | None = None) -> dict:
         by_season.setdefault(e["season_number"], []).append(e)
     active_seasons = sorted(sn for sn, lst in by_season.items() if any(x["activated"] for x in lst))
     all_seasons = sorted(by_season)
-    tmdb_seasons, next_air = await _tmdb_view(show, all_seasons)
+    tmdb_seasons, next_air = await _tmdb_view(show, all_seasons, today)
 
     status = show.get("tmdb_status") or "unknown"
     rows: list[dict] = []

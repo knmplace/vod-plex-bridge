@@ -497,13 +497,21 @@ filled-in steps, marked **untested**. What they cover:
 
 ### NAS: QNAP, Synology and others
 
-All of these steps are **untested**. They are written from each vendor's documentation, and no
-QNAP or Synology box has run them yet. Please tell us how they go.
+The bridge side of these steps now has a real QNAP run behind it (the rclone container, the
+Dispatcharr agent and a first movie all worked). Plex or Jellyfin reading the result is still
+being confirmed. Please tell us how it goes.
 
-**Read this first: Plex or Jellyfin must run as a container.** The bridge's mount is made
-inside a Docker container. The native Plex or Jellyfin package from the QNAP or Synology app
-store runs outside Docker and can't see it. If yours is the native package, replace it with a
-Plex or Jellyfin container first (Container Station on QNAP, Container Manager on Synology).
+**Plex or Jellyfin in a container is the setup we have tested.** The bridge's mount is made
+inside a Docker container. A native Plex or Jellyfin package from the QNAP or Synology app
+store runs outside Docker, so it can only use that mount if the mount shows up in the NAS's own
+folders. To check, run `ls` on the movie folder from an SSH session once the rclone container
+is running. If the movie file names are listed, the package can read that folder. If the folder
+is empty, the package can't see the mount, and Plex or Jellyfin would need to run as a container
+instead (Container Station on QNAP, Container Manager on Synology).
+
+**Series are different from movies.** The series folder holds one folder per series category
+(for example `action` and `drama`). Point each Plex TV library at one of those category folders,
+not at the series folder itself, or Plex will treat the category folders as shows.
 
 In the Setup tab, pick **QNAP**, **Synology** or **Other NAS (Docker)** under **It runs on**.
 The card then fills in these folders, which you can change:

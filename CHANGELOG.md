@@ -29,6 +29,59 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.47.5] — 2026-12-08
+
+This release comes from a first real QNAP install (tickets VPB-7 to VPB-10) and from a stale date on the Watch List. Setting up on a NAS turned up one bug that stopped the agent from ever sending anything, and several places where the app said "worked" or showed nothing without saying why.
+
+### The Dispatcharr agent now works on a NAS without `flock`
+
+**What happened:** on a QNAP, the Setup tab said the Dispatcharr agent "worked", but the bridge never received any lists, so every movie category showed 0 movies and nothing could be synced.
+
+**Why:** the agent starts by taking a lock so two runs can't overlap, using the `flock` tool. QNAP's shell doesn't have `flock`. The agent treated that as "another run is busy", quit with success and did nothing. The installer then judged its first dump only by that exit code, so it printed "Dump sent to the bridge" when nothing had been sent.
+
+**Fix:** if `flock` is missing, the agent now uses a lock folder with the running process's id, so it still runs one dump at a time, takes over a lock left behind by a run that died, and releases its own lock when it finishes. The installer now says the first dump was sent only when the agent itself reports "dump sent"; otherwise it says it failed and shows the output.
+
+**If you installed the agent already on a NAS:** run the Setup tab's Dispatcharr command again, as root. It replaces the agent with this version.
+
+### The Catalog tab explains why every category shows 0 movies
+
+**What happened:** with the agent's lists missing, the category list loaded (396 names) but every count was 0, with nothing saying why. A new user can't tell this from "I haven't selected anything".
+
+**Fix:** when categories are loaded and all of them show 0 movies, the Categories panel now says that the Dispatcharr agent hasn't sent its lists, and points to **Settings → Setup**, Step 2, with an **Open Setup** button. It goes away once the lists arrive and you reload categories.
+
+### Plex Test catches a library id of the wrong kind
+
+**What happened:** the movie library id defaults to `7`. On one Plex server, 7 happened to be the TV library, so the id existed and Test said nothing was wrong while the Plex VOD Library check failed.
+
+**Fix:** **Settings → Plex → Test** now also checks the kind. A movie library id that is a TV library, or a fallback series id that is a movie library, is reported as "Wrong kind", for example "movie library 7 is a TV library, not a movie library".
+
+### The Watch List no longer shows a "next air" date that has already passed
+
+**What happened:** after the last Maigret episode aired and all six episodes were activated, the Watch List still showed "next air 22 Nov", weeks later.
+
+**Why:** the next air date comes from a stored TMDB record of the whole show, which the bridge keeps for months. The episode lists refresh every few hours, but that stored record doesn't, so it still held the date from before the episode aired.
+
+**Fix:** a stored next-air date that is already past is never shown. The bridge asks TMDB once for a fresh record of that show (and keeps it, so this is once per show) and shows the new date if there is one, and nothing otherwise.
+
+### The ticket report shows whether categories and the agent's lists are in place
+
+The report now includes how many movie categories are loaded, how many have movies behind them, how many are selected, and the age of each list file the agent uploads (or "missing"). Before, "0 movies" could not be told apart from "no category selected" or "agent never sent anything" without reading the log. These are counts and ages only, no names or contents.
+
+### NAS setup wording
+
+- The Setup card and the install guide said Plex or Jellyfin "must run as a container" on a QNAP or Synology. That was never proven. They now say a container is what we have tested, that the NAS's own Plex package may also work if it can see the mounted folder, and how to check (run `ls` on the movie folder and look for the movie file names).
+- The install guide now says that on a NAS each Plex TV library should point at a series category folder, not the series folder itself, because the series folder holds one folder per category and Plex would take those for shows.
+
+### Coming next: updated NAS setup steps, focused on QNAP
+
+The QNAP install showed where the NAS steps in the Setup tab and the install guide are thin: the order of the steps, how to check each one worked, where each command runs (the QNAP itself versus the machine that runs Dispatcharr), and how to schedule the agent on a QNAP, which has no normal cron. A follow-up release will rewrite the NAS steps with a check after each step, built from what the real QNAP install needed. The wording changes above are a first step. The NAS steps are still marked untested until that release.
+
+### Details
+- Files changed: `app/setup_templates/dispatcharr.sh` (lock fallback, first-dump result), `app/series_watch.py` (past next-air date), `app/connection.py` (library kind check), `app/ticket_collect.py` (category and agent-file lines), `app/templates/index.html` (zero-count note, NAS wording), `INSTALL.md`, `app/main.py` (version).
+- Tests: new tests for the agent without `flock` (runs and reports sent, takes over a stale lock, skips when another run is alive, releases its lock), the installer's result, the past next-air date (refetch, fresh date, no refetch for a future date), the library-kind check, the ticket report lines and the Catalog note (`tests/test_setup.py`, `tests/test_series_watch.py`, `tests/test_plex_library_test.py`, `tests/test_ticket_collect.py`, `tests/test_catalog_notice.py`). The failing ones failed before the change and pass after. Full suite: 140 passed; `test_windows_mounts_are_drive_paths` fails the same way without these changes and is left out of that count.
+
+---
+
 ## [0.47.4] — 2026-12-08
 
 This release rolls up the 0.47.2 and 0.47.3 changes. Those two were built and tested on a live bridge but never published on their own: while checking 0.47.3 we found the 0.47.2 refresh brought in the long episode titles behind the file-name problem below, so all three ship together as 0.47.4.

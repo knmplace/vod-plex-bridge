@@ -81,6 +81,19 @@ async def _app(secrets: dict) -> str:
     return "\n".join(out)
 
 
+def _agent_files_summary() -> str:
+    """Age of each list the Dispatcharr agent uploads, or 'missing'. Sizes only, never contents."""
+    import setup_scripts
+    parts = []
+    for name, path in setup_scripts.DUMP_FILES.items():
+        try:
+            age_h = (time.time() - os.path.getmtime(path)) / 3600
+            parts.append(f"{name}: age={age_h:.1f}h size={os.path.getsize(path)}")
+        except OSError:
+            parts.append(f"{name}: missing")
+    return "; ".join(parts)
+
+
 async def _counts(secrets: dict) -> str:
     from database import get_db
     db = await get_db()
@@ -95,6 +108,13 @@ async def _counts(secrets: dict) -> str:
         f"activation_queue={await one('SELECT COUNT(*) FROM activation_queue')} "
         f"series_activation_queue={await one('SELECT COUNT(*) FROM series_activation_queue')}",
     ]
+    # Why "0 movies": categories never loaded, none selected, or the Dispatcharr agent's lists never arrived.
+    out.append(
+        f"movie categories: loaded={await one('SELECT COUNT(*) FROM vod_categories')} "
+        f"with_movies={await one('SELECT COUNT(*) FROM vod_categories WHERE movie_count > 0')} "
+        f"selected={await one('SELECT COUNT(*) FROM selected_categories WHERE enabled = 1')} "
+        f"movie_links={await one('SELECT COUNT(*) FROM movie_categories')}")
+    out.append("agent files: " + _agent_files_summary())
     r = await (await db.execute("SELECT kind, COUNT(*) c, COALESCE(SUM(LENGTH(data)),0) b FROM learned_ranges GROUP BY kind")).fetchall()
     out.append("learned_ranges: " + (", ".join(f"{x['kind']}: {x['c']} rows {x['b']} bytes" for x in r) or "none"))
     ev = await (await db.execute("SELECT * FROM series_watch_events ORDER BY id DESC LIMIT 30")).fetchall()

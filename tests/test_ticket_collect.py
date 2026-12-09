@@ -56,3 +56,18 @@ def test_cap_truncates_oldest_first():
     kept = ticket_collect._cap(lines, 100_000)
     assert sum(len(l) + 1 for l in kept) <= 100_100
     assert kept[-1] == lines[-1] and kept[0].startswith("[truncated")
+
+
+def test_report_says_whether_categories_are_loaded_selected_and_the_agent_files_exist(quiet, monkeypatch, tmp_path):
+    # VPB-8: "0 movies" could not be told apart from "never selected a category" or "agent never sent lists".
+    import setup_scripts
+    fresh = tmp_path / "stream_mapping.json"
+    fresh.write_text("{}")
+    monkeypatch.setattr(setup_scripts, "DUMP_FILES", {
+        "stream_mapping.json": str(fresh), "category_mapping.json": str(tmp_path / "nope.json")})
+    text, _ = run()
+    counts = text.split("=== Database counts ===")[1].split("===")[0]
+    assert "movie categories: loaded=0 with_movies=0 selected=0" in counts
+    assert "agent files:" in counts
+    assert "stream_mapping.json: age=" in counts
+    assert "category_mapping.json: missing" in counts

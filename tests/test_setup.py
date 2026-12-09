@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -406,3 +407,87 @@ def test_default_setup_serves_the_same_dispatcharr_script_as_before(client, tmp_
     assert "DISPATCHARR_INSTALL_DIR" not in text.split("echo", 1)[0]
     client.post("/api/setup/answers", json={**GOOD, "dispatcharr_install_dir": "/volume1/docker/vod-bridge-agent"})
     assert "\nDISPATCHARR_INSTALL_DIR=/volume1/docker/vod-bridge-agent\n" in client.get(f"/setup/{token}/dispatcharr.sh").text
+
+
+# ---- The agent without flock (QNAP and other busybox NAS shells) ----
+_FAKE_CURL = r'''#!/usr/bin/env bash
+# Stands in for the bridge: serves a tiny dump script, accepts the upload, answers the poll.
+out=""; url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        http*) url=$1 ;;
+    esac
+    shift
+done
+case "$url" in
+    */dump_mappings.sh)
+        printf '%s\n' '#!/usr/bin/env bash' \
+            'for f in stream_mapping.json category_mapping.json; do echo "[]" > "$BRIDGE_DATA_DIR/$f"; done' \
+            'echo "{\"ok\":true}"' > "$out" ;;
+    */dump-trigger*) echo '{"pending":true}' ;;
+    */dump) echo '{"ok":true}' ;;
+esac
+'''
+
+
+def _agent_with_fake_bridge(tmp_path):
+    conf = "BRIDGE_URL=http://bridge:8585\nSETUP_TOKEN=tok\nDISPATCHARR_CONTAINER=dispatcharr\n"
+    script = _agent_script(tmp_path, conf)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "curl").write_text(_FAKE_CURL, newline="\n")
+    (bin_dir / "curl").chmod(0o755)
+    env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"], "AGENT_NO_FLOCK": "1",
+           "AGENT_LOG": str(tmp_path / "agent.log")}
+    return script, env
+
+
+def test_agent_dumps_and_reports_sent_on_a_host_without_flock(tmp_path):
+    # VPB-8: on QNAP `flock` is missing, the lock line quit with success, nothing was ever sent.
+    script, env = _agent_with_fake_bridge(tmp_path)
+    r = subprocess.run(["bash", script, "dump"], capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert "flock" not in r.stderr, r.stderr
+    assert "dump sent" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_agent_poll_without_flock_dumps_when_the_bridge_asks(tmp_path):
+    script, env = _agent_with_fake_bridge(tmp_path)
+    r = subprocess.run(["bash", script, "poll"], capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert "bridge asked for a dump" in r.stdout and "dump sent" in r.stdout, (r.stdout, r.stderr)
+
+
+def test_agent_without_flock_takes_over_a_stale_lock_and_releases_its_own(tmp_path):
+    script, env = _agent_with_fake_bridge(tmp_path)
+    lock = tmp_path / ".lockdir"
+    lock.mkdir()
+    (lock / "pid").write_text("999999\n")          # a run that died without cleaning up
+    r = subprocess.run(["bash", script, "dump"], capture_output=True, text=True, cwd=tmp_path, env=env)
+    assert "dump sent" in r.stdout, (r.stdout, r.stderr)
+    assert not lock.exists()                         # released on exit, so the next run is not blocked
+
+
+def test_agent_without_flock_skips_when_another_run_is_alive(tmp_path):
+    script, env = _agent_with_fake_bridge(tmp_path)
+    pidfile = tmp_path / "live.pid"
+    holder = subprocess.Popen(["bash", "-c", f"echo $$ > '{pidfile.as_posix()}'; sleep 30"])
+    try:
+        for _ in range(50):
+            if pidfile.exists() and pidfile.read_text().strip():
+                break
+            time.sleep(0.1)
+        lock = tmp_path / ".lockdir"
+        lock.mkdir()
+        (lock / "pid").write_text(pidfile.read_text())
+        r = subprocess.run(["bash", script, "dump"], capture_output=True, text=True, cwd=tmp_path, env=env)
+        assert r.returncode == 0 and "dump sent" not in r.stdout
+        assert lock.exists()                         # not ours, so left alone
+    finally:
+        holder.kill()
+
+
+def test_installer_only_says_the_first_dump_was_sent_when_it_was():
+    body = _template("dispatcharr.sh")
+    # The result is judged by the agent's own "dump sent" line, not by the exit code of a pipe into tee.
+    assert 'grep -q "dump sent"' in body
+    assert 'if "$INSTALL_DIR/agent.sh" dump | tee -a "$LOG_FILE"; then' not in body

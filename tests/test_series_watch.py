@@ -95,6 +95,77 @@ def test_continuing_show_lists_next_air_and_future_episodes_are_not_owed(fresh_d
     asyncio.run(run())
 
 
+def _stale_next_air_setup(monkeypatch, stored, fresh):
+    """TMDB's stored show record says `stored`; a fresh fetch (use_store=False) says `fresh`."""
+    calls = []
+
+    async def payload(media_type, tmdb_id, **kw):
+        fresh_fetch = kw.get("use_store", True) is False
+        calls.append(fresh_fetch)
+        return {"next_episode_to_air": fresh if fresh_fetch else stored}
+
+    async def season(tmdb_id, season_number, max_age=0):
+        return [{"episode_number": n, "air_date": "2026-10-01", "name": ""} for n in (1, 2)]
+
+    monkeypatch.setattr(tmdb_local, "fetch_title_payload", payload)
+    monkeypatch.setattr(tmdb_local, "fetch_season", season)
+    monkeypatch.setattr(series_watch, "_today", lambda: TODAY)
+    return calls
+
+
+def test_next_air_in_the_past_is_dropped_and_the_show_record_refetched(fresh_db, monkeypatch):
+    # VPB-6 follow-up: Maigret kept showing 'next air 22 Nov' long after it aired, because
+    # the stored TMDB show record is reused for months.
+    stale = {"air_date": "2026-11-01", "season_number": 1, "episode_number": 3}
+    calls = _stale_next_air_setup(monkeypatch, stale, None)
+
+    async def run():
+        await database.init_db()
+        db = await database.get_db()
+        await _show(db, 1, "continuing")
+        for n in (1, 2):
+            await _ep(db, n, 1, 1, n, activated=1)
+        d = await _state(db, 1)
+        assert d["next_air"] is None
+        assert calls == [False, True]   # stored copy first, then one fresh fetch
+
+    asyncio.run(run())
+
+
+def test_refetched_show_record_supplies_the_real_next_air(fresh_db, monkeypatch):
+    stale = {"air_date": "2026-11-01", "season_number": 1, "episode_number": 3}
+    fresh = {"air_date": "2026-11-29", "season_number": 1, "episode_number": 3}
+    _stale_next_air_setup(monkeypatch, stale, fresh)
+
+    async def run():
+        await database.init_db()
+        db = await database.get_db()
+        await _show(db, 1, "continuing")
+        for n in (1, 2):
+            await _ep(db, n, 1, 1, n, activated=1)
+        d = await _state(db, 1)
+        assert d["next_air"] == {"date": "2026-11-29", "season": 1, "episode": 3}
+
+    asyncio.run(run())
+
+
+def test_a_future_next_air_does_not_trigger_a_refetch(fresh_db, monkeypatch):
+    future = {"air_date": "2026-11-20", "season_number": 1, "episode_number": 3}
+    calls = _stale_next_air_setup(monkeypatch, future, None)
+
+    async def run():
+        await database.init_db()
+        db = await database.get_db()
+        await _show(db, 1, "continuing")
+        for n in (1, 2):
+            await _ep(db, n, 1, 1, n, activated=1)
+        d = await _state(db, 1)
+        assert d["next_air"]["date"] == "2026-11-20"
+        assert calls == [False]
+
+    asyncio.run(run())
+
+
 def test_run_watch_queues_new_episode_once(fresh_db, tmdb, monkeypatch):
     async def run():
         await database.init_db()

@@ -157,10 +157,18 @@ async def _test_plex(client: httpx.AsyncClient, v: dict) -> dict:
         checks.append(("PLEX_SERIES_LIBRARY_ID", "fallback series library"))
     missing = [f"{name} {v[k]}" for k, name in checks if v[k] and v[k] not in ids]
     missing += [f"series category {c['name']} library {c['id']}" for c in categories if c["own"] and c["id"] not in ids]
+    # An id can exist yet be the wrong kind of library (a TV library saved as the movie library).
+    kinds = {lib["id"]: lib["type"] for lib in libraries}
+    want = {"PLEX_LIBRARY_ID": "movie", "PLEX_SERIES_LIBRARY_ID": "show"}
+    label = lambda t: "TV" if t == "show" else t
+    wrong = [f"{name} {v[k]} is a {label(kinds[v[k]])} library, not a {label(want[k])} library"
+             for k, name in checks if v[k] in kinds and kinds[v[k]] != want[k]]
     message = f"Connected to Plex — {len(libraries)} libraries"
     if missing:
         message += f". Not found: {', '.join(missing)}"
-    return {"ok": not missing, "message": message, "libraries": libraries, "categories": categories}
+    if wrong:
+        message += f". Wrong kind: {', '.join(wrong)}"
+    return {"ok": not missing and not wrong, "message": message, "libraries": libraries, "categories": categories}
 
 
 async def _test_media(client: httpx.AsyncClient, v: dict) -> dict:
