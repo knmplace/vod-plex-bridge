@@ -126,15 +126,27 @@ async def _body(request: Request) -> dict:
 
 # ---- lookup ----
 
+def _same_title(row, tmdb_id, title: str, year) -> bool:
+    if tmdb_id not in (None, "", 0, "0") and row["tmdb_id"]:
+        return str(row["tmdb_id"]) == str(tmdb_id)
+    if not title:
+        return True
+    if _int(year) and row["year"] and abs(_int(year) - row["year"]) > 1:
+        return False
+    return normalize_title(parse_title(row["name"], row["year"])["title"]) == normalize_title(title)
+
+
 async def _find(kind: str, user: dict, item_id=None, tmdb_id=None, title: str = "", year=None) -> list[dict]:
     """Catalog rows that are this title (there can be several copies of one film)."""
     db = await get_db()
     table = "movies" if kind == "movie" else "series"
     base = f"SELECT * FROM {table} WHERE {NOT_DEAD[kind]} AND "
     rows = []
-    # The app's Dispatcharr id only means the same title on the instance the catalog came from.
+    # The app's id only means the same title on the instance the catalog came from, and the app may
+    # have read it from another provider list: it must agree with the name or the TMDB id sent.
     if _int(item_id) is not None and user["primary"]:
-        rows = await (await db.execute(base + "id = ?", (_int(item_id),))).fetchall()
+        found = await (await db.execute(base + "id = ?", (_int(item_id),))).fetchall()
+        rows = [r for r in found if _same_title(r, tmdb_id, title, year)]
         if rows:
             tmdb_id = rows[0]["tmdb_id"] or tmdb_id
     if tmdb_id not in (None, "", 0, "0"):

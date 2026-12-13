@@ -27,6 +27,7 @@ Errors are `{"app": "vod-plex-bridge", "error": "<sentence>"}`:
 | 403 | Switch is off (`"enabled": false`), this user is not allowed, or removal by a non-admin |
 | 404 | Title not found |
 | 400 | Bad request (the sentence says what) |
+| 502 | The bridge could not reach Dispatcharr |
 
 ## Routes
 
@@ -41,13 +42,15 @@ Ids are strings.
 
 ### `GET /api/knm/title?kind=movie|show&title=...&year=1999&tmdb_id=603&id=123`
 `id` is the Dispatcharr id if the app has it. Match order: `id` (only when the key belongs to the primary
-instance), then `tmdb_id`, then title and year. Only `kind` and one of those is required.
+instance, and the row agrees with the `tmdb_id` or title sent), then `tmdb_id`, then title and year. Only
+`kind` and one of those is required.
 
 ```json
 {"found": true, "title_id": 123, "name": "...", "year": 1999,
  "state": "none", "library": null, "locked_library": false, "seasons": [], "watch_mode": null}
 ```
 - `found: false` (status 200): the bridge's catalog does not have it.
+- `library` is `{"id":"7","name":"Kids"}`, or null when there is none yet.
 - `state`: `none` | `queued` (waiting for a free provider slot) | `active` (in Plex via the bridge) |
   `in_plex` (Plex already has it outside the bridge, so adding it would list it twice).
 - Shows: `state` is `active` when any episode is active. `seasons` is
@@ -58,7 +61,8 @@ instance), then `tmdb_id`, then title and year. Only `kind` and one of those is 
 ### `POST /api/knm/add`
 `{"kind":"movie","title_id":123,"library_id":"auto"}`
 `{"kind":"show","title_id":45,"library_id":"3","seasons":[1,2],"add_new_episodes":true}`
-`seasons` omitted or null means every season. Episodes Plex already has are skipped.
+`seasons` omitted or null means every season. Episodes Plex already has are skipped. `add_new_episodes` is
+optional: left out, the show's Watch List setting is not changed (so "notify only" stays).
 Returns `{"status":"queued"}`, or `{"status":"already"}` when there was nothing to add.
 A movie that is `in_plex` is refused with 400.
 

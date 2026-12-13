@@ -138,6 +138,19 @@ def test_title_lookup_by_name_and_states(bridge):
     run(go)
 
 
+def test_an_id_from_another_provider_list_is_not_trusted(bridge):
+    async def go():
+        # id 2 is Heat here; the app meant The Matrix (its number in some other list).
+        r = await knm_api.title(Req("boss"), kind="movie", id="2", title="The Matrix", year="1999")
+        assert r["title_id"] == 1
+        r = await knm_api.title(Req("boss"), kind="movie", id="1", tmdb_id="603", title="Matrix")
+        assert r["title_id"] == 1
+        r = await knm_api.title(Req("boss"), kind="movie", id="1", title="Something Else", year="1980")
+        assert r["found"] is False
+
+    run(go)
+
+
 def test_add_movie_queues_once_with_the_picked_library(bridge):
     async def go():
         req = {"kind": "movie", "title_id": 1, "library_id": "7"}
