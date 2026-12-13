@@ -6367,7 +6367,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             },
             knm: {
                 title: 'KNM Media',
-                intro: 'Lets the KNM Media TV app add movies and shows to Plex through this bridge. Off unless you turn it on. In the app, open Settings > VOD Bridge and enter this bridge\'s address. People sign in with their own Dispatcharr account, so there is no new password. Dispatcharr admins are always allowed and are the only ones who can remove titles.',
+                intro: 'Lets the KNM Media TV app add movies and shows to Plex through this bridge. Off unless you turn it on. In the app, open Settings > VOD Bridge and enter this bridge\'s address. People sign in with their own Dispatcharr account, so there is no new password; the Dispatcharr they sign into must be listed under Settings > Dispatcharr (a name and URL is enough). Dispatcharr admins are always allowed and are the only ones who can remove titles.',
                 test: false,
                 fields: [
                     ['KNM_ALLOW', 'Allow KNM Media', 'While this is off the app is refused.', '', 'onoff'],

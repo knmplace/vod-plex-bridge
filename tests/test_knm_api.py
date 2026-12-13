@@ -204,6 +204,25 @@ def test_add_show_seasons_and_follow(bridge):
     run(go)
 
 
+def test_add_and_remove_a_single_episode(bridge):
+    async def go():
+        req = {"kind": "show", "title_id": 5, "library_id": "3", "episode_ids": [11], "seasons": [2],
+               "add_new_episodes": False}
+        assert (await knm_api.add(Req("boss", req)))["status"] == "queued"
+        q = await rows("SELECT episode_ids FROM series_activation_queue")
+        assert json.loads(q[0]["episode_ids"]) == [11]
+        t = await knm_api.title(Req("boss"), kind="show", tmdb_id="42")
+        states = {e["id"]: e["state"] for s in t["seasons"] for e in s["episodes"]}
+        assert states == {10: "none", 11: "queued", 12: "none"}
+        await knm_api.remove(Req("boss", {"kind": "show", "title_id": 5, "episode_ids": [11]}))
+        assert await rows("SELECT * FROM series_activation_queue") == []
+        assert bridge == []
+        assert await rows("SELECT * FROM series_watch_prefs WHERE mode = 'off'")  # from the add, not the removal
+        assert status(await knm_api.add(Req("boss", {**req, "episode_ids": []}))) == 400
+
+    run(go)
+
+
 def test_remove_show_season_keeps_the_rest_waiting(bridge):
     async def go():
         db = await database.get_db()

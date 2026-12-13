@@ -29,6 +29,16 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.48.1] — 2026-12-13
+
+### Single episodes from the KNM Media app
+
+The app can now add one episode, or any few, as the web page does, not only whole seasons.
+
+If the app's sign-in is refused, the message now says why: the Dispatcharr your TV signs into has to be listed under **Settings > Dispatcharr**. A name and URL is enough, and your primary stays as it is.
+
+---
+
 ## [0.48.0] — 2026-12-13
 
 ### Add to Plex from the KNM Media TV app

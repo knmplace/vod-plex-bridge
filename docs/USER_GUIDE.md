@@ -243,7 +243,8 @@ Off by default. It lets the KNM Media TV app add movies and shows to Plex throug
 
 1. In the bridge, open **Settings > KNM Media**, set **Allow KNM Media** to On and save.
 2. To let people other than Dispatcharr admins add titles, list their Dispatcharr usernames under **Also allow these Dispatcharr users**.
-3. In the app, open **Settings > VOD Bridge** and enter the bridge's address.
+3. Under **Settings > Dispatcharr**, make sure the Dispatcharr your TV signs into is listed. If it is not your primary one, add it with just a name and URL (no API key) and leave the primary as it is; it is then used only to check sign-ins.
+4. In the app, open **Settings > VOD Bridge** and enter the bridge's address.
 
 People sign in with their own Dispatcharr account, so there is no extra password. Only Dispatcharr admins can remove titles. A title Plex already has outside the bridge cannot be added, so it is not listed twice; this relies on the Plex presence check having run.
 

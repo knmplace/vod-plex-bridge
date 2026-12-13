@@ -84,7 +84,8 @@ async def _identify(key: str) -> dict:
     if unreachable:
         raise Refused(502, "The bridge could not reach Dispatcharr to check the sign-in")
     await asyncio.sleep(1)  # slows key guessing
-    raise Refused(401, "Dispatcharr did not accept that sign-in")
+    raise Refused(401, "No Dispatcharr listed in the bridge accepted that sign-in. Add the one the TV signs "
+                       "into under Settings > Dispatcharr")
 
 
 async def _user(request: Request, require_allowed: bool = True) -> dict:
@@ -205,6 +206,23 @@ async def _movie_title(rows: list[dict]) -> dict:
     return _answer(True, title_id=row["id"], name=row["name"], year=row["year"], state=state, library=library)
 
 
+async def _queued_episodes(series_id: int) -> set[int]:
+    db = await get_db()
+    row = await (await db.execute(
+        "SELECT episode_ids FROM series_activation_queue WHERE series_id = ?", (series_id,))).fetchone()
+    return set(json.loads(row["episode_ids"] or "[]")) if row else set()
+
+
+def _numbers(body: dict, name: str) -> set[int] | None:
+    """An optional list of numbers from the request; None when it was not sent."""
+    values = body.get(name)
+    if values is None:
+        return None
+    if not isinstance(values, list) or not values:
+        raise Refused(400, f"{name} must be a list of numbers")
+    return {_int(v) for v in values}
+
+
 async def _show_title(rows: list[dict]) -> dict:
     db = await get_db()
     row = rows[0]
@@ -221,9 +239,14 @@ async def _show_title(rows: list[dict]) -> dict:
     have = await (await db.execute(
         "SELECT id FROM episodes WHERE series_id = ? AND in_plex IS NOT NULL", (row["id"],))).fetchall()
     have = {r["id"] for r in have}
+    waiting = await _queued_episodes(row["id"])
     seasons = [{"season": s["season_number"], "total": len(s["episodes"]),
                 "active": sum(1 for e in s["episodes"] if e["activated"]),
-                "in_plex": sum(1 for e in s["episodes"] if not e["activated"] and e["id"] in have)}
+                "in_plex": sum(1 for e in s["episodes"] if not e["activated"] and e["id"] in have),
+                "episodes": [{"id": e["id"], "episode": e["episode_number"], "name": e["name"],
+                              "state": "active" if e["activated"] else "in_plex" if e["id"] in have
+                              else "queued" if e["id"] in waiting else "none"}
+                             for e in s["episodes"]]}
                for s in info["seasons"]]
     total = info["episodes_total"]
     if info["active_total"]:
@@ -271,16 +294,14 @@ async def _add_show(body: dict) -> dict:
     if not await (await db.execute("SELECT 1 FROM series WHERE id = ?", (series_id,))).fetchone():
         raise Refused(404, "That show is not in the bridge")
     info = await activation_queue.series_activation_info(series_id)
-    seasons = body.get("seasons")
-    if seasons is not None:
-        if not isinstance(seasons, list) or not seasons:
-            raise Refused(400, "seasons must be a list of season numbers")
-        seasons = {_int(s) for s in seasons}
+    picked = _numbers(body, "episode_ids")
+    seasons = None if picked is not None else _numbers(body, "seasons")
     have = await (await db.execute(
         "SELECT id FROM episodes WHERE series_id = ? AND in_plex IS NOT NULL", (series_id,))).fetchall()
     have = {r["id"] for r in have}
     wanted = [e["id"] for s in info["seasons"] if seasons is None or s["season_number"] in seasons
-              for e in s["episodes"] if not e["activated"] and e["id"] not in have]
+              for e in s["episodes"] if not e["activated"] and e["id"] not in have
+              and (picked is None or e["id"] in picked)]
     category = info["category_id"] if info["locked"] else _int(body.get("library_id"))
     queued = 0
     if wanted:
@@ -321,29 +342,29 @@ async def _remove_movie(title_id: int) -> dict:
     return {"status": "removed"}
 
 
-async def _remove_show(title_id: int, seasons) -> dict:
+async def _remove_show(title_id: int, body: dict) -> dict:
     db = await get_db()
     if not await (await db.execute("SELECT 1 FROM series WHERE id = ?", (title_id,))).fetchone():
         raise Refused(404, "That show is not in the bridge")
-    if seasons is not None:
-        if not isinstance(seasons, list) or not seasons:
-            raise Refused(400, "seasons must be a list of season numbers")
-        seasons = {_int(s) for s in seasons}
+    picked = _numbers(body, "episode_ids")
+    seasons = None if picked is not None else _numbers(body, "seasons")
+    whole = picked is None and seasons is None
     episodes = await (await db.execute(
         "SELECT id, season_number, activated FROM episodes WHERE series_id = ?", (title_id,))).fetchall()
-    chosen = {e["id"] for e in episodes if seasons is None or (e["season_number"] or 0) in seasons}
+    chosen = {e["id"] for e in episodes if (seasons is None or (e["season_number"] or 0) in seasons)
+              and (picked is None or e["id"] in picked)}
     queue = await (await db.execute(
         "SELECT * FROM series_activation_queue WHERE series_id = ?", (title_id,))).fetchone()
     if queue:
         if queue["status"] == "running":
             raise Refused(400, "It is being added right now, try again in a minute")
-        left = [i for i in json.loads(queue["episode_ids"] or "[]") if seasons is not None and i not in chosen]
+        left = [i for i in json.loads(queue["episode_ids"] or "[]") if not whole and i not in chosen]
         if left:
             await db.execute("UPDATE series_activation_queue SET episode_ids = ? WHERE series_id = ?",
                              (json.dumps(left), title_id))
         else:
             await db.execute("DELETE FROM series_activation_queue WHERE series_id = ?", (title_id,))
-    if seasons is None:  # taking the whole show out also stops new episodes being added
+    if whole:  # taking the whole show out also stops new episodes being added
         await db.execute(
             "INSERT INTO series_watch_prefs (series_id, mode) VALUES (?, 'off') "
             "ON CONFLICT(series_id) DO UPDATE SET mode = 'off'", (title_id,))
@@ -454,7 +475,7 @@ async def remove(request: Request):
         if title_id is None:
             raise Refused(400, "title_id is required")
         result = await (_remove_movie(title_id) if kind == "movie"
-                        else _remove_show(title_id, body.get("seasons")))
+                        else _remove_show(title_id, body))
         logger.info("KNM Media: %s removed %s %s", user["username"], kind, title_id)
         return result
     except Refused as e:

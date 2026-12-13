@@ -54,7 +54,8 @@ instance, and the row agrees with the `tmdb_id` or title sent), then `tmdb_id`, 
 - `state`: `none` | `queued` (waiting for a free provider slot) | `active` (in Plex via the bridge) |
   `in_plex` (Plex already has it outside the bridge, so adding it would list it twice).
 - Shows: `state` is `active` when any episode is active. `seasons` is
-  `[{"season":1,"total":10,"active":0,"in_plex":0}]`. The first call for a show may take a few seconds while
+  `[{"season":1,"total":10,"active":0,"in_plex":0,"episodes":[{"id":900,"episode":1,"name":"...","state":"none"}]}]`;
+  an episode's `state` is `none` | `queued` | `active` | `in_plex`. The first call for a show may take a few seconds while
   the episode list is fetched. `locked_library: true` means the show already has a library (`library`) and
   stays in it. `watch_mode` is `auto` | `notify` | `off`.
 
@@ -63,11 +64,13 @@ instance, and the row agrees with the `tmdb_id` or title sent), then `tmdb_id`, 
 `{"kind":"show","title_id":45,"library_id":"3","seasons":[1,2],"add_new_episodes":true}`
 `seasons` omitted or null means every season. Episodes Plex already has are skipped. `add_new_episodes` is
 optional: left out, the show's Watch List setting is not changed (so "notify only" stays).
+`episode_ids` (from `/title`) picks single episodes; when it is sent, `seasons` is ignored.
 Returns `{"status":"queued"}`, or `{"status":"already"}` when there was nothing to add.
 A movie that is `in_plex` is refused with 400.
 
 ### `POST /api/knm/remove` (admin only)
-`{"kind":"movie","title_id":123}` / `{"kind":"show","title_id":45,"seasons":[2]}`
+`{"kind":"movie","title_id":123}` / `{"kind":"show","title_id":45,"seasons":[2]}` /
+`{"kind":"show","title_id":45,"episode_ids":[900]}`
 Removes it from Plex and from the waiting line. Returns `{"status":"removed"}`.
 
 ### `GET /api/knm/items`
