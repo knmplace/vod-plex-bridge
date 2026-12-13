@@ -930,7 +930,11 @@ async def _plex_sessions() -> tuple[list[dict], str]:
 
 @router.post("/movies/activate")
 async def activate_movies(request: Request):
-    data = await request.json()
+    return await activate_movie_ids(await request.json())
+
+
+async def activate_movie_ids(data: dict):
+    """Queue movies for activation: {movie_ids, category?}. Also used by knm_api."""
     movie_ids = data.get("movie_ids", [])
     if not movie_ids:
         return JSONResponse(status_code=400, content={"error": "movie_ids required"})
@@ -1725,7 +1729,11 @@ async def deactivate_movies(request: Request):
     movie_ids = data.get("movie_ids", [])
     if not movie_ids:
         return JSONResponse(status_code=400, content={"error": "movie_ids required"})
+    return await deactivate_movie_ids(movie_ids)
 
+
+async def deactivate_movie_ids(movie_ids: list):
+    """Remove movies from Plex and the bridge folders. Also used by knm_api."""
     db = await get_db()
     try:
         placeholders = ",".join("?" for _ in movie_ids)
@@ -4490,7 +4498,11 @@ async def deactivate_episodes(request: Request):
     episode_ids = body.get("episode_ids", [])
     if not episode_ids:
         return JSONResponse(status_code=400, content={"error": "episode_ids is required"})
+    return await deactivate_episode_ids(episode_ids)
 
+
+async def deactivate_episode_ids(episode_ids: list):
+    """Remove episodes from Plex and the bridge folders. Also used by knm_api."""
     db = await get_db()
     deactivated = []
 

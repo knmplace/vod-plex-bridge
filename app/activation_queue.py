@@ -495,7 +495,11 @@ def wake_worker() -> None:
 async def series_activate_batch(request: Request):
     """Queue shows from the Activate wizard: {shows: [{series_id, category_id, episode_ids}]}."""
     body = await request.json()
-    shows = body.get("shows") or []
+    return await queue_shows(body.get("shows") or [])
+
+
+async def queue_shows(shows: list):
+    """The work behind activate-batch. Also used by knm_api."""
     if not shows:
         return JSONResponse(status_code=400, content={"error": "shows is required"})
     db = await get_db()

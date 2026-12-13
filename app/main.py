@@ -21,6 +21,7 @@ import setup_scripts
 import tmdb_local
 import tmdb_store
 import activation_queue
+import knm_api
 import series_watch
 import plex_mounts
 
@@ -29,7 +30,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 import log_ring
 log_ring.install()
 
-APP_VERSION = "0.47.6"
+APP_VERSION = "0.48.0"
 
 
 async def _restore_strm_files():
@@ -157,6 +158,7 @@ app.include_router(api_router)
 app.include_router(auth.router)
 app.include_router(connection_router)
 app.include_router(sources.router)
+app.include_router(knm_api.router)
 app.include_router(tmdb_router)
 app.include_router(activation_queue.router)
 app.include_router(setup_scripts.open_router)

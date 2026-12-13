@@ -1952,6 +1952,7 @@
                 <button data-sec="media" onclick="showSettingsSection('media')">Media servers</button>
                 <button data-sec="tmdb" onclick="showSettingsSection('tmdb')">TMDB</button>
                 <button data-sec="streaming" onclick="showSettingsSection('streaming')">Streaming</button>
+                <button data-sec="knm" onclick="showSettingsSection('knm')">KNM Media</button>
                 <button data-sec="schedule" onclick="showSettingsSection('schedule')">Sync schedule</button>
                 <button data-sec="display" onclick="showSettingsSection('display')">Display</button>
             </nav>
@@ -6364,6 +6365,15 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
                     ['MAX_CONCURRENT_PER_TITLE', 'Players per title', 'In redirect mode, how many players may stream the same title at once before the oldest connections are closed.', '2', 'number'],
                 ],
             },
+            knm: {
+                title: 'KNM Media',
+                intro: 'Lets the KNM Media TV app add movies and shows to Plex through this bridge. Off unless you turn it on. In the app, open Settings > VOD Bridge and enter this bridge\'s address. People sign in with their own Dispatcharr account, so there is no new password. Dispatcharr admins are always allowed and are the only ones who can remove titles.',
+                test: false,
+                fields: [
+                    ['KNM_ALLOW', 'Allow KNM Media', 'While this is off the app is refused.', '', 'onoff'],
+                    ['KNM_USERS', 'Also allow these Dispatcharr users', 'Usernames that may add titles, separated by commas. Leave blank to allow admins only.', 'alex, sam', 'text'],
+                ],
+            },
         };
         let settingsData = null;
         let settingsSection = 'dispatcharr';
@@ -6390,6 +6400,10 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
         const escAttr = v => escapeHtml(v ?? '').replace(/"/g, '&quot;');
 
         function settingsInput(key, kind, example, f) {
+            if (kind === 'onoff') {
+                const on = String(f.value).toLowerCase() === 'true';
+                return `<select id="set_${key}"><option value="false" ${on ? '' : 'selected'}>Off</option><option value="true" ${on ? 'selected' : ''}>On</option></select>`;
+            }
             if (kind === 'bool') {
                 const on = String(f.value).toLowerCase() === 'true';
                 return `<select id="set_${key}"><option value="true" ${on ? 'selected' : ''}>Redirect</option><option value="false" ${on ? '' : 'selected'}>Proxy</option></select>`
@@ -6445,7 +6459,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             }
             document.getElementById('setFields').innerHTML = def.fields.map(([key, label, help, example, kind]) => {
                 const f = vals[key] || {};
-                const eg = example && kind !== 'bool' ? ` <span class="set-eg">Example: ${escapeHtml(example)}</span>` : '';
+                const eg = example && kind !== 'bool' && kind !== 'onoff' ? ` <span class="set-eg">Example: ${escapeHtml(example)}</span>` : '';
                 return `<div class="set-field">
                     <label class="set-label" for="set_${key}">${label} ${sourceLabel(f)}</label>
                     ${settingsInput(key, kind, example, f)}

@@ -20,6 +20,9 @@ EMBY_API_KEY = os.environ.get("EMBY_API_KEY", "")
 
 MAX_CONCURRENT_PER_TITLE = int(os.environ.get("MAX_CONCURRENT_PER_TITLE", "2"))
 REDIRECT_STREAMING = os.environ.get("REDIRECT_MODE", "false").lower() in ("1", "true", "yes")
+# KNM Media (TV app) access, see knm_api.py. Off unless turned on in Settings.
+KNM_ALLOW = os.environ.get("KNM_ALLOW", "false")
+KNM_USERS = os.environ.get("KNM_USERS", "")
 
 STRM_SERIES_OUTPUT_DIR = os.environ.get("STRM_SERIES_OUTPUT_DIR", "/plex-vod/Series")
 PLEX_SERIES_LIBRARY_ID = os.environ.get("PLEX_SERIES_LIBRARY_ID", "")
@@ -45,6 +48,7 @@ SETTINGS_GROUPS = {
     "media": ("JELLYFIN_URL", "JELLYFIN_API_KEY", "EMBY_URL", "EMBY_API_KEY"),
     "tmdb": ("TMDB_API_KEY", "TMDB_READ_TOKEN"),
     "streaming": ("MAX_CONCURRENT_PER_TITLE", "REDIRECT_MODE"),
+    "knm": ("KNM_ALLOW", "KNM_USERS"),
 }
 SETTINGS_KEYS = tuple(k for keys in SETTINGS_GROUPS.values() for k in keys)
 # Stored encrypted and never sent back to the browser.
@@ -54,7 +58,7 @@ RESTART_KEYS = ("REDIRECT_MODE",)
 DEFAULTS = {"PLEX_LIBRARY_ID": "7",
             "PLEX_MOVIE_MOUNT_ROOT": "/mnt/vod-bridge", "PLEX_SERIES_MOUNT_ROOT": "/mnt/vod-bridge-series",
             "PLEX_MOVIE_CATEGORY_MOUNT_ROOT": "/mnt/vod-bridge-movies",
-            "MAX_CONCURRENT_PER_TITLE": "2", "REDIRECT_MODE": "false"}
+            "MAX_CONCURRENT_PER_TITLE": "2", "REDIRECT_MODE": "false", "KNM_ALLOW": "false"}
 # What the compose file (or the built-in default) says, as text, for the Settings form.
 ENV_VALUES = {k: os.environ.get(k, DEFAULTS.get(k, "")) for k in SETTINGS_KEYS}
 # Saved values that could not be decrypted (settings key changed); the compose value is used instead.

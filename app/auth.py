@@ -14,8 +14,9 @@ from database import get_db
 COOKIE = "vpb_session"
 SESSION_SECONDS = 30 * 86400
 # Plex, rclone and players fetch these without a browser login.
+# /api/knm/ checks a Dispatcharr API key itself (knm_api.py).
 # /setup/<token>/ is for the host scripts from the Setup tab; those routes check the token themselves.
-OPEN_PREFIXES = ("/vod/", "/vod-movies/", "/vod-series/", "/stream/", "/static/", "/api/auth/", "/login", "/version", "/setup/")
+OPEN_PREFIXES = ("/vod/", "/vod-movies/", "/vod-series/", "/stream/", "/static/", "/api/auth/", "/login", "/version", "/setup/", "/api/knm/")
 LOGIN_PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "templates", "login.html")
 
 router = APIRouter()

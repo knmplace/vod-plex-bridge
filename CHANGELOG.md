@@ -29,6 +29,18 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.48.0] — 2026-12-13
+
+### Add to Plex from the KNM Media TV app
+
+The bridge can now take requests from the KNM Media TV app: pick a movie or show, pick one of your libraries, and it is added the same way as from the web page, including the wait for a free provider slot. Shows can be added whole or by season, with new episodes added automatically if you want.
+
+It is **off until you turn it on** under **Settings > KNM Media**. People sign in with their own Dispatcharr account. Dispatcharr admins are always allowed and are the only ones who can remove titles; other users are allowed one by one. A title Plex already has is not added a second time.
+
+Nothing changes if you don't use the app. To update, redeploy the new image.
+
+---
+
 ## [0.47.6] — 2026-12-09
 
 This release comes from a user's report of wrong show information in Plex (ticket VPB-12). The bridge does not change video files or edit titles, posters or descriptions inside Plex, but two things it did could lead Plex to the wrong information.

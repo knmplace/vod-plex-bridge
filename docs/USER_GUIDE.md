@@ -237,6 +237,18 @@ Sets how often the **movie catalog** and the **series catalog** sync from Dispat
 - Saving a new interval restarts its clock. The first sync runs one interval after you save, and the next expected time is shown under each setting.
 - The 6:00 AM Daily Run still syncs both catalogs, whatever this is set to.
 
+### KNM Media
+
+Off by default. It lets the KNM Media TV app add movies and shows to Plex through the bridge.
+
+1. In the bridge, open **Settings > KNM Media**, set **Allow KNM Media** to On and save.
+2. To let people other than Dispatcharr admins add titles, list their Dispatcharr usernames under **Also allow these Dispatcharr users**.
+3. In the app, open **Settings > VOD Bridge** and enter the bridge's address.
+
+People sign in with their own Dispatcharr account, so there is no extra password. Only Dispatcharr admins can remove titles. A title Plex already has outside the bridge cannot be added, so it is not listed twice; this relies on the Plex presence check having run.
+
+To use it away from home, publish the bridge through your own HTTPS address. The app only calls paths under `/api/knm/`, so that is the only path you need to expose.
+
 ---
 
 ## 5. Browsing and activating
