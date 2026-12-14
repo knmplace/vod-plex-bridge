@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
 import config
+import dump_sync
 import secret_box
 from database import get_db
 
@@ -26,7 +27,7 @@ router = APIRouter(prefix="/api/setup")
 TEMPLATE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "setup_templates")
 SCRIPTS = ("dispatcharr.sh", "media.sh", "dump_mappings.sh")
 
-DUMP_TRIGGER_FILE = "/data/.dump-trigger"
+DUMP_TRIGGER_FILE = os.environ.get("DUMP_TRIGGER_FILE", "/data/.dump-trigger")
 # Uploaded by the Dispatcharr-host agent; category_mapping.json goes last because the
 # Daily Run waits for its mtime to change (api._trigger_dump_regen).
 DUMP_FILES = {
@@ -35,6 +36,7 @@ DUMP_FILES = {
     "series_category_mapping.json": os.environ.get("SERIES_CATEGORY_MAPPING_FILE",
                                                    "/data/series_category_mapping.json"),
     "movie_metadata.json": os.environ.get("MOVIE_METADATA_FILE", "/data/movie_metadata.json"),
+    "series_metadata.json": os.environ.get("SERIES_METADATA_FILE", "/data/series_metadata.json"),
     "category_mapping.json": os.environ.get("CATEGORY_MAPPING_FILE", "/data/category_mapping.json"),
 }
 MAX_DUMP_BYTES = 256 * 1024 * 1024
@@ -229,6 +231,11 @@ def script_header(answers: dict, token: str, machine: dict | None = None) -> str
     return "\n".join(lines) + "\n"
 
 
+def agent_recent() -> bool:
+    """The host agent polls every minute."""
+    return time.time() - _agent_seen["at"] < 300
+
+
 def token_ok(given: str, expected: str) -> bool:
     return bool(expected) and secrets.compare_digest(given.encode(), expected.encode())
 
@@ -327,7 +334,10 @@ async def get_script(token: str, script: str, request: Request):
         return JSONResponse({"error": "Not found"}, status_code=404)
     if script == "dump_mappings.sh":
         with open(os.path.join(TEMPLATE_DIR, script), encoding="utf-8") as f:
-            return PlainTextResponse(f.read(), media_type="text/plain")
+            shebang, rest = f.read().split("\n", 1)
+        values = await dump_sync.script_values()
+        head = "".join(f"{k}={shlex.quote(v)}\n" for k, v in values.items())
+        return PlainTextResponse(f"{shebang}\n{head}{rest}", media_type="text/plain")
     # A plain media.sh is the first machine's, so commands copied before machines still work.
     return await _render(token, script, None)
 
@@ -360,6 +370,8 @@ async def _dump_trigger(request: Request):
     pending = os.path.exists(DUMP_TRIGGER_FILE)
     if pending:
         try:
+            with open(DUMP_TRIGGER_FILE) as f:
+                dump_sync.note_trigger(f.read())
             os.remove(DUMP_TRIGGER_FILE)
         except OSError:
             pass
@@ -370,7 +382,7 @@ async def _dump_trigger(request: Request):
 async def upload_dump(token: str, request: Request):
     if not await _checked(token):
         return _forbidden()
-    form = await request.form(max_files=len(DUMP_FILES), max_fields=len(DUMP_FILES))
+    form = await request.form(max_files=len(DUMP_FILES) + 1, max_fields=len(DUMP_FILES) + 1)
     parts = {name: form[name] for name in form if hasattr(form[name], "read")}
     try:
         staged = []
@@ -383,7 +395,13 @@ async def upload_dump(token: str, request: Request):
             except ValueError:
                 return JSONResponse({"error": f"{name} is not valid JSON"}, status_code=400)
             staged.append((name, data))
-        if not staged:
+        state = None
+        if "dump_state.json" in parts:
+            try:
+                state = json.loads(await parts["dump_state.json"].read(MAX_REPORT_BYTES))
+            except ValueError:
+                return JSONResponse({"error": "dump_state.json is not valid JSON"}, status_code=400)
+        if not staged and state is None:
             return JSONResponse({"error": "No dump files in the upload"}, status_code=400)
         for name, data in staged:
             path = DUMP_FILES[name]
@@ -395,8 +413,11 @@ async def upload_dump(token: str, request: Request):
     finally:
         await form.close()
     names = [n for n, _ in staged]
-    await _put(KEY_LAST_DUMP, json.dumps({"at": time.time(), "files": names}))
-    logger.info("Setup agent uploaded dump files: %s", ", ".join(names))
+    if names:
+        await _put(KEY_LAST_DUMP, json.dumps({"at": time.time(), "files": names}))
+    if "category_mapping.json" in names:
+        logger.info("Setup agent uploaded dump files: %s", ", ".join(names))
+    await dump_sync.record_upload(names, state)
     return {"ok": True, "files": names}
 
 

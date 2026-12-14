@@ -23,6 +23,11 @@ def request_cancel():
     _cancel = True
 
 
+def reset_cancel():
+    global _cancel
+    _cancel = False
+
+
 def is_cancelled():
     return _cancel
 
@@ -51,6 +56,63 @@ async def _upsert_movie(db, movie) -> bool:
         "trailer_key": trailer_key,
         "synced_at": datetime.now(timezone.utc).isoformat(),
     }, fill_blank={"director": director, "backdrop_url": backdrop_url})
+
+
+# Above this many new/changed titles in one run it is a bulk import, not "new arrivals":
+# their provider details wait in the normal queue.
+PRIORITY_LIMIT = 500
+
+
+# Adult titles are listed and playable as Dispatcharr sends them, but nothing is looked up for
+# them in the background. Flagged by Dispatcharr, or sitting in an adult category.
+NOT_ADULT = ("(COALESCE(is_adult, 0) = 0 AND id NOT IN (SELECT mc.movie_id FROM movie_categories mc "
+             "JOIN vod_categories c ON c.id = mc.category_id "
+             "WHERE c.name LIKE '%adult%' OR c.name LIKE '%xxx%'))")
+
+
+def movie_sig(movie: dict) -> str:
+    """Hash of everything _upsert_movie reads from a Dispatcharr record."""
+    custom = movie.get("custom_properties") or {}
+    if isinstance(custom, str):
+        try:
+            custom = json.loads(custom)
+        except (json.JSONDecodeError, TypeError):
+            custom = {}
+    values = [movie.get(k) for k in ("uuid", "name", "year", "rating", "genre", "description",
+                                     "tmdb_id", "imdb_id")]
+    values.append((movie.get("logo") or {}).get("url"))
+    values += [custom.get(k) for k in ("youtube_trailer", "trailer", "actors", "cast",
+                                       "director", "backdrop_path")]
+    if movie.get("is_adult"):  # added only when set, so other movies keep their signature
+        values.append("adult")
+    return hashlib.sha1(json.dumps(values, default=str).encode()).hexdigest()
+
+
+async def upsert_changed_movies(db, movies, upsert=None, progress=None) -> list[int]:
+    """Write only new or changed movies. Returns their ids."""
+    upsert = upsert or _upsert_movie
+    rows = await db.execute("SELECT id, sync_sig FROM movies")
+    known = {r["id"]: r["sync_sig"] for r in await rows.fetchall()}
+    changed = []
+    for movie in movies:
+        if _cancel:
+            break
+        sig = movie_sig(movie)
+        if known.get(movie["id"]) == sig:
+            continue
+        await upsert(db, movie)
+        await db.execute("UPDATE movies SET sync_sig = ?, is_adult = ? WHERE id = ?",
+                         (sig, 1 if movie.get("is_adult") else 0, movie["id"]))
+        changed.append(movie["id"])
+        if len(changed) % 1000 == 0:
+            await db.commit()
+            if progress:
+                await progress(f"Saved {len(changed)} new or changed movies...")
+    if 0 < len(changed) <= PRIORITY_LIMIT:
+        await db.executemany("UPDATE movies SET enrich_priority = 1 WHERE id = ? AND provider_info_at IS NULL",
+                             [(i,) for i in changed])
+    await db.commit()
+    return changed
 
 
 _DISPATCHARR_META = ("name", "year", "genre", "description", "tmdb_id", "imdb_id", "poster_url", "cast_info")
@@ -88,7 +150,8 @@ async def save_dispatcharr_movie(db, movie, poster_url, cast_info, extra, fill_b
         )
         logger.info("UUID changed for movie %d (%s -> %s), cleared caches", movie_id, existing["uuid"], new_uuid)
 
-    sets = {"uuid": new_uuid, **extra}
+    # Any write here makes the next snapshot comparison look again.
+    sets = {"uuid": new_uuid, "sync_sig": None, **extra}
     if existing["dispatcharr_hash"] is None:
         sets["dispatcharr_hash"] = fingerprint  # baseline for rows from before fingerprinting
     elif existing["dispatcharr_hash"] != fingerprint:
@@ -253,10 +316,12 @@ async def scrape_catalog(max_movies: int = 0, category_ids: list = None, account
                 logger.info(f"Category mapping: {len(target_movie_ids)} movies across {len(category_ids)} categories")
 
                 # Populate movie_categories table for future queries
+                have = await db.execute("SELECT movie_id, category_id FROM movie_categories")
+                have = {(r["movie_id"], r["category_id"]) for r in await have.fetchall()}
                 await db.executemany(
                     "INSERT OR IGNORE INTO movie_categories (movie_id, category_id) VALUES (?, ?)",
                     [(mid, dc["id"]) for dc in dump_cats if dc["id"] in selected_cat_set
-                     for mid in dc.get("movie_ids", [])],
+                     for mid in dc.get("movie_ids", []) if (mid, dc["id"]) not in have],
                 )
                 await db.commit()
             else:
@@ -301,6 +366,7 @@ async def scrape_catalog(max_movies: int = 0, category_ids: list = None, account
             req_headers["X-API-Key"] = DISPATCHARR_API_KEY
 
         total_synced = 0
+        changes_note = ""
 
         if target_movie_ids is not None:
             # Targeted fetch: only request movies we need by ID
@@ -314,15 +380,9 @@ async def scrape_catalog(max_movies: int = 0, category_ids: list = None, account
                 await db.commit()
 
             found, _gone, _failed = await fetch_movies(remaining, progress)
-            for i, movie in enumerate(found.values()):
-                if _cancel:
-                    break
-                await _upsert_movie(db, movie)
-                total_synced += 1
-                if (i + 1) % 1000 == 0:
-                    await db.commit()
-                    await progress(f"Saved {total_synced}/{total_target} movies...")
-            await db.commit()
+            changed = await upsert_changed_movies(db, found.values(), progress=progress)
+            total_synced = len(found)
+            changes_note = f" ({len(changed)} new or changed)"
         else:
             # Full scrape: page through all movies
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -372,7 +432,7 @@ async def scrape_catalog(max_movies: int = 0, category_ids: list = None, account
         status_msg = "cancelled" if _cancel else "complete"
         await db.execute(
             "UPDATE sync_state SET last_catalog_sync = ?, total_movies = ?, status = 'idle', message = ? WHERE id = 1",
-            (datetime.now(timezone.utc).isoformat(), count, f"Catalog sync {status_msg}: {total_synced} movies"),
+            (datetime.now(timezone.utc).isoformat(), count, f"Catalog sync {status_msg}: {total_synced} movies{changes_note}"),
         )
         await db.commit()
         logger.info(f"Catalog scrape {status_msg}: {total_synced} movies synced, {count} total in DB")
@@ -417,7 +477,7 @@ async def enrich_from_tmdb(limit: int = 5000) -> dict:
     # Never-checked titles queue too, not just flagged ones: rows from before the
     # Dispatcharr fingerprint baseline were never flagged and so never enriched.
     pending = ("(tmdb_check = 1 OR tmdb_enriched_at IS NULL) AND tmdb_id IS NOT NULL AND tmdb_id != '' "
-               "AND name != '' AND COALESCE(tmdb_locked, 0) = 0")
+               f"AND name != '' AND COALESCE(tmdb_locked, 0) = 0 AND {NOT_ADULT}")
     rows = await db.execute(
         f"SELECT id, tmdb_id, name, genre, description, imdb_id, poster_url, cast_info, year, duration_seconds, "
         f"language, activated FROM movies WHERE {pending} ORDER BY activated DESC, tmdb_check DESC, id DESC LIMIT ?", (limit,),
@@ -533,7 +593,7 @@ async def search_tmdb_for_missing(batch_size: int = 50) -> dict:
     rows = await db.execute(
         "SELECT id, name, year FROM movies "
         "WHERE (tmdb_id IS NULL OR tmdb_id = '') AND tmdb_searched = 0 AND name != '' "
-        "AND COALESCE(tmdb_locked, 0) = 0 ORDER BY activated DESC, id DESC LIMIT ?",
+        f"AND COALESCE(tmdb_locked, 0) = 0 AND {NOT_ADULT} ORDER BY activated DESC, id DESC LIMIT ?",
         (batch_size,),
     )
     movies = [dict(r) for r in await rows.fetchall()]

@@ -491,3 +491,14 @@ def test_installer_only_says_the_first_dump_was_sent_when_it_was():
     # The result is judged by the agent's own "dump sent" line, not by the exit code of a pipe into tee.
     assert 'grep -q "dump sent"' in body
     assert 'if "$INSTALL_DIR/agent.sh" dump | tee -a "$LOG_FILE"; then' not in body
+
+
+def test_dump_upload_takes_series_and_state(client, tmp_path):
+    (tmp_path / "dump_mappings.sh").write_text("#!/bin/bash\necho\n", newline="\n")
+    token, _ = _setup(client)
+    r = client.post(f"/setup/{token}/dump", files={"dump_state.json": b'{"changed": false}'})
+    assert r.status_code == 200 and r.json()["files"] == []
+    r = client.post(f"/setup/{token}/dump", files={"series_metadata.json": b"[]"})
+    assert r.json()["files"] == ["series_metadata.json"]
+    script = client.get(f"/setup/{token}/dump_mappings.sh").text
+    assert script.startswith("#!/bin/bash\nDUMP_SIGNATURE=") and "\nDUMP_FORCE=" in script

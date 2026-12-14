@@ -19,8 +19,13 @@ import plex_presence
 import plex_mounts
 import tickets
 from database import get_db
-from scraper import scrape_catalog, fetch_movies, enrich_from_tmdb, request_cancel, is_cancelled, search_tmdb_for_missing, _upsert_movie
+from scraper import scrape_catalog, fetch_movies, enrich_from_tmdb, request_cancel, is_cancelled, search_tmdb_for_missing, _upsert_movie, upsert_changed_movies, reset_cancel, NOT_ADULT
 from generator import generate_strm_files, sanitize_filename, write_strm_for_movie, parse_title, get_folder_name
+import dump_sync
+import removals
+import last_change
+import enrich_worker
+import setup_scripts
 from stream_mapper import apply_stream_mapping_to_db, load_stream_mapping, pick_stream_for_account
 from proxy import probe_file_size, get_proxy_log, get_all_pipes, _log_event, archive_proxy_log, cleanup_old_archives, list_log_archives, get_log_archive, delete_log_archive
 from health import run_health_checks, get_health_status, get_health_log, health_check_scheduler
@@ -346,7 +351,6 @@ async def remove_categories(request: Request):
     }
 
 
-DUMP_TRIGGER_FILE = "/data/.dump-trigger"
 
 
 @router.post("/categories/load")
@@ -361,23 +365,8 @@ SERIES_CATEGORY_MAPPING_FILE = os.environ.get("SERIES_CATEGORY_MAPPING_FILE", "/
 
 
 async def _trigger_dump_regen():
-    try:
-        cat_mtime_before = os.path.getmtime(CATEGORY_MAPPING_FILE) if os.path.exists(CATEGORY_MAPPING_FILE) else 0
-        with open(DUMP_TRIGGER_FILE, "w") as f:
-            f.write("1")
-        logger.info("Dump trigger file written, waiting for host cron to regenerate...")
-        for _ in range(90):
-            await asyncio.sleep(2)
-            if os.path.exists(CATEGORY_MAPPING_FILE):
-                cat_mtime_now = os.path.getmtime(CATEGORY_MAPPING_FILE)
-                if cat_mtime_now > cat_mtime_before:
-                    logger.info("Dump files regenerated successfully")
-                    return True
-        logger.warning("Dump regeneration timed out (3 min)")
-        return False
-    except Exception as e:
-        logger.error(f"Dump trigger failed: {e}")
-        return False
+    """A fresh snapshot, whether or not anything changed."""
+    return await dump_sync.request_dump(force=True) != "timeout"
 
 
 async def _load_categories_with_dump():
@@ -392,6 +381,17 @@ async def _load_categories_with_dump():
 
     await _trigger_dump_regen()
     await _load_categories()
+
+
+async def _sync_rows(db, table: str, columns: tuple, wanted: set):
+    """Make `table` hold exactly `wanted`, touching only the rows that differ."""
+    cols = ", ".join(columns)
+    rows = await db.execute(f"SELECT {cols} FROM {table}")
+    have = {tuple(r) for r in await rows.fetchall()}
+    where = " AND ".join(f"{c} IS ?" for c in columns)
+    await db.executemany(f"DELETE FROM {table} WHERE {where}", list(have - wanted))
+    await db.executemany(f"INSERT OR REPLACE INTO {table} ({cols}) VALUES ({', '.join('?' * len(columns))})",
+                         list(wanted - have))
 
 
 async def _load_categories():
@@ -443,11 +443,7 @@ async def _load_categories():
                 cat_movie_map[dc["id"]] = dc.get("movie_ids", [])
             logger.info(f"Loaded movie mappings from {CATEGORY_MAPPING_FILE}: {len(cat_movie_map)} categories")
 
-        await db.execute("DELETE FROM vod_category_accounts")
-        await db.execute("DELETE FROM movie_categories")
-        await db.execute("DELETE FROM vod_categories")
-        await db.execute("DELETE FROM m3u_accounts")
-
+        categories, movie_pairs, account_pairs = {}, set(), set()
         account_ids = set()
         skipped_disabled = 0
         for cat in api_categories:
@@ -465,34 +461,24 @@ async def _load_categories():
                 continue
 
             movie_ids = cat_movie_map.get(cat["id"], [])
-            await db.execute(
-                "INSERT OR REPLACE INTO vod_categories (id, name, category_type, movie_count) VALUES (?, ?, 'movie', ?)",
-                (cat["id"], cat["name"], len(movie_ids)),
-            )
-            for mid in movie_ids:
-                await db.execute(
-                    "INSERT OR IGNORE INTO movie_categories (movie_id, category_id) VALUES (?, ?)",
-                    (mid, cat["id"]),
-                )
+            categories[cat["id"]] = (cat["id"], cat["name"], "movie", len(movie_ids))
+            movie_pairs.update((mid, cat["id"]) for mid in movie_ids)
 
             for acct in enabled_accts:
                 acct_id = acct.get("m3u_account") if isinstance(acct, dict) else acct
                 if acct_id:
                     account_ids.add(acct_id)
-                    await db.execute(
-                        "INSERT OR IGNORE INTO vod_category_accounts (category_id, account_id) VALUES (?, ?)",
-                        (cat["id"], acct_id),
-                    )
+                    account_pairs.add((cat["id"], acct_id))
 
         if skipped_disabled:
             logger.info(f"Skipped {skipped_disabled} categories disabled on all accounts")
 
-        for acct_id in account_ids:
-            name = account_name_map.get(acct_id, f"Account {acct_id}")
-            await db.execute(
-                "INSERT OR REPLACE INTO m3u_accounts (id, name) VALUES (?, ?)",
-                (acct_id, name),
-            )
+        accounts = {(i, account_name_map.get(i, f"Account {i}")) for i in account_ids}
+        await _sync_rows(db, "vod_categories", ("id", "name", "category_type", "movie_count"),
+                         set(categories.values()))
+        await _sync_rows(db, "movie_categories", ("movie_id", "category_id"), movie_pairs)
+        await _sync_rows(db, "vod_category_accounts", ("category_id", "account_id"), account_pairs)
+        await _sync_rows(db, "m3u_accounts", ("id", "name"), accounts)
 
         await db.commit()
 
@@ -1361,6 +1347,9 @@ async def _fetch_provider_info(movie_id: int):
             headers["X-API-Key"] = DISPATCHARR_API_KEY
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(url, headers=headers)
+            if resp.status_code == 429 or resp.status_code >= 500:
+                await _note_provider_info_failure(movie_id)
+                return None
             if resp.status_code != 200:
                 db = await get_db()
                 await db.execute("UPDATE movies SET provider_info_at = ? WHERE id = ?",
@@ -1428,7 +1417,22 @@ async def _fetch_provider_info(movie_id: int):
             return {"bitrate": bitrate, "duration": duration, "stream_id": data.get("stream_id")}
     except Exception as e:
         logger.warning("Failed to fetch provider info for movie %d: %s", movie_id, e)
+        await _note_provider_info_failure(movie_id)
         return None
+
+
+PROVIDER_INFO_TRIES = 3
+
+
+async def _note_provider_info_failure(movie_id: int):
+    """A timeout, 429 or 5xx says nothing about the movie: ask again later, up to 3 times."""
+    enrich_worker.note_failure()
+    db = await get_db()
+    await db.execute(
+        "UPDATE movies SET provider_info_tries = COALESCE(provider_info_tries, 0) + 1, "
+        "provider_info_at = CASE WHEN COALESCE(provider_info_tries, 0) + 1 >= ? THEN ? ELSE provider_info_at END "
+        "WHERE id = ?", (PROVIDER_INFO_TRIES, datetime.now(timezone.utc).isoformat(), movie_id))
+    await db.commit()
 
 
 async def _try_activate_stream(movie_id: int, movie_name: str, uuid: str,
@@ -2093,7 +2097,7 @@ async def _bulk_detect_languages():
         rows = await db.execute(
             "SELECT id, tmdb_id FROM movies WHERE tmdb_id IS NOT NULL AND tmdb_id != '' "
             "AND (language = '' OR language IS NULL) AND lang_checked_at IS NULL AND name != '' "
-            "AND COALESCE(tmdb_locked, 0) = 0 ORDER BY activated DESC, id DESC"
+            f"AND COALESCE(tmdb_locked, 0) = 0 AND {NOT_ADULT} ORDER BY activated DESC, id DESC"
         )
         movies = await rows.fetchall()
         total = len(movies)
@@ -2360,13 +2364,71 @@ async def trigger_catalog_sync(request: Request):
     if not category_ids:
         return JSONResponse(status_code=400, content={"error": "No categories selected. Select at least one category before syncing."})
 
-    asyncio.create_task(_run_catalog_sync(max_movies, category_ids, account_ids))
+    asyncio.create_task(_run_catalog_sync(max_movies, category_ids, account_ids, manual=True))
     return {"status": "started", "message": f"Catalog sync started ({len(category_ids)} categories, {len(account_ids) if account_ids else 'all'} providers)"}
+
+
+_waiting_cache: dict = {}  # the count scans the whole catalog, so it is kept for a minute
+
+
+async def _details_waiting() -> int:
+    now = time.monotonic()
+    if not _waiting_cache or now - _waiting_cache["at"] > 60:
+        db = await get_db()
+        row = await (await db.execute(
+            f"SELECT COUNT(*) FROM movies WHERE provider_info_at IS NULL AND name != '' AND {NOT_ADULT}")).fetchone()
+        _waiting_cache.update(at=now, n=row[0])
+    return _waiting_cache["n"]
+
+
+@router.get("/activity")
+async def activity():
+    """What the bridge is doing right now, for the header. "background" work goes on for hours
+    and doesn't count as busy. Local reads only."""
+    import series_scraper
+    import series_watch
+    import activation_queue
+    db = await get_db()
+    running, background, error = [], [], ""
+
+    def add(label: str, detail: str = ""):
+        running.append({"label": label, "detail": detail or ""})
+
+    row = await (await db.execute("SELECT status, message, lang_status FROM sync_state WHERE id = 1")).fetchone()
+    status = row["status"] if row else "idle"
+    if status == "error":
+        error = row["message"] or "The last movie sync failed"
+    elif status != "idle":
+        add("Daily run" if _refresh_running else "Movie sync", row["message"])
+    elif _refresh_running:
+        add("Daily run")
+    elif dump_sync.is_busy():
+        add("Checking Dispatcharr for changes")
+    series = await (await db.execute("SELECT status, message FROM series_sync_state WHERE id = 1")).fetchone()
+    if series and series["status"] != "idle":
+        add("Series sync", series["message"])
+    elif series_scraper.is_scrape_running():
+        add("Series sync", "Updating titles and posters")
+    if series_watch._run_lock.locked():
+        add("Checking for new episodes")
+    if activation_queue._running:
+        add("Activating", activation_queue._running.get("name", ""))
+    if activation_queue._series_running:
+        add("Adding episodes", activation_queue._series_running.get("name", ""))
+    if _lang_detect_running:
+        add("Detecting languages", (row["lang_status"] if row else "") or "")
+    if not enrich_worker.is_paused():
+        waiting = await _details_waiting()
+        if waiting:
+            background.append({"label": "Filling movie details", "detail": f"{waiting:,} movies waiting"})
+    changes = {t: await last_change.get(t) for t in last_change.TABLES}
+    return {"running": running, "background": background, "error": error, "changes": changes}
 
 
 @router.post("/sync/stop")
 async def stop_sync():
     request_cancel()
+    enrich_worker.pause()
     return {"status": "ok", "message": "Stop requested"}
 
 
@@ -2449,20 +2511,35 @@ async def stream_health_stats():
         pass
 
 
-async def _run_catalog_sync(max_movies: int = 0, category_ids: list = None, account_ids: list = None):
-    if max_movies == 0:
+async def _run_catalog_sync(max_movies: int = 0, category_ids: list = None, account_ids: list = None,
+                            fresh: bool = True, manual: bool = False, scheduled: bool = True):
+    """fresh: ask the host for a new snapshot first. manual: apply removals without the safeguards.
+    scheduled=False: triggered by a change at Dispatcharr, so the interval clock is left alone."""
+    if max_movies == 0 and scheduled:
         # Any full sync restarts the schedule's clock, so a scheduled sync doesn't follow a manual one.
         db = await get_db()
         await db.execute("UPDATE sync_state SET last_auto_catalog_sync = ? WHERE id = 1",
                          (datetime.now().isoformat(timespec="seconds"),))
         await db.commit()
     try:
+        enrich_worker.resume()
+        stale_note = ""
+        if fresh:
+            reset_cancel()
+            await _set_status("scraping", "Asking Dispatcharr for a fresh snapshot...")
+            if await dump_sync.request_dump(force=True) == "timeout":
+                stale_note = " · No fresh snapshot from Dispatcharr, used the last one"
+            if is_cancelled():
+                await _set_status("idle", "Catalog sync cancelled")
+                return
+        had = await last_change.ids("movies")
         await scrape_catalog(max_movies=max_movies, category_ids=category_ids, account_ids=account_ids)
         if not is_cancelled() and max_movies == 0:
             db = await get_db()
-            pruned = await _prune_unselected_movies(db)
+            pruned = await _prune_unselected_movies(db, manual=manual)
             if pruned:
-                await _append_sync_message(f", {pruned} removed (not in selected categories/providers)")
+                await _append_sync_message(f", {pruned} removed (gone or not in selected categories/providers)")
+        await last_change.record("movies", had)
         if not is_cancelled():
             await apply_stream_mapping_to_db()
         db = await get_db()
@@ -2470,12 +2547,8 @@ async def _run_catalog_sync(max_movies: int = 0, category_ids: list = None, acco
         if row is None or row["status"] == "error":
             return
         sync_msg = row["message"] or "Sync complete"
+        sync_msg += stale_note
         summary = []
-        if not is_cancelled():
-            await _set_status("enriching", "Enriching metadata from Dispatcharr...")
-            enriched = await _enrich_from_provider_info(batch_size=1000)
-            logger.info("Post-sync provider-info enrichment: %d movies", enriched)
-            summary.append(f"{enriched} filled from Dispatcharr")
         if not is_cancelled():
             await _set_status("enriching", "Searching TMDB for titles without a TMDB ID...")
             ts = await search_tmdb_for_missing()
@@ -2659,13 +2732,8 @@ async def run_due_catalog_syncs(now: datetime = None) -> list[str]:
     for kind, table in _CATALOG_STATE.items():
         if not _catalog_sync_due(sched[f"{kind}_hours"], sched[f"{kind}_last"], now):
             continue
-        status = (await (await db.execute(f"SELECT status FROM {table} WHERE id = 1")).fetchone())["status"]
-        if _refresh_running or status in ("scraping", "enriching", "refreshing"):
+        if await _catalog_busy(kind):
             continue
-        if kind == "series":
-            import series_scraper
-            if series_scraper.is_scrape_running():
-                continue
         await db.execute(f"UPDATE {table} SET last_auto_catalog_sync = ? WHERE id = 1",
                          (now.isoformat(timespec="seconds"),))
         await db.commit()
@@ -2680,6 +2748,59 @@ async def run_due_catalog_syncs(now: datetime = None) -> list[str]:
             await scrape_series_catalog()
         ran.append(kind)
     return ran
+
+
+CHANGE_CHECK_SECS = 300
+_pending_apply: set = set()  # a change was seen but that sync hasn't run yet
+
+
+async def _catalog_busy(kind: str) -> bool:
+    db = await get_db()
+    status = (await (await db.execute(f"SELECT status FROM {_CATALOG_STATE[kind]} WHERE id = 1")).fetchone())["status"]
+    if _refresh_running or status in ("scraping", "enriching", "refreshing"):
+        return True
+    if kind == "series":
+        import series_scraper
+        return series_scraper.is_scrape_running()
+    return False
+
+
+async def run_change_check() -> list[str]:
+    """Ask the host whether Dispatcharr's catalog changed, and sync what has automatic sync on."""
+    sched = await get_catalog_schedule()
+    kinds = [k for k in _CATALOG_STATE if sched[f"{k}_hours"]]
+    if not kinds or not setup_scripts.agent_recent() or _refresh_running:
+        return []
+    result = await dump_sync.request_dump(force=await removals.pending())
+    if dump_sync.take_changed() or result == "changed":
+        _pending_apply.update(kinds)
+    value, last = await _selection(await get_db())
+    if last is not None and value != last:
+        _pending_apply.add("movies")
+    ran = []
+    for kind in kinds:
+        if kind not in _pending_apply or await _catalog_busy(kind):
+            continue
+        _pending_apply.discard(kind)
+        logger.info("Dispatcharr's catalog changed: %s sync starting", kind)
+        if kind == "movies":
+            category_ids, account_ids = await _sync_scope()
+            if not category_ids:
+                continue
+            await _run_catalog_sync(0, category_ids, account_ids, fresh=False, scheduled=False)
+        else:
+            await scrape_series_catalog(scheduled=False, fresh=False)
+        ran.append(kind)
+    return ran
+
+
+async def start_change_check():
+    while True:
+        await asyncio.sleep(CHANGE_CHECK_SECS)
+        try:
+            await run_change_check()
+        except Exception as e:
+            logger.error(f"Change check failed: {e}")
 
 
 async def start_catalog_sync_scheduler():
@@ -3320,34 +3441,32 @@ async def _set_status(status: str, message: str):
         pass
 
 
-async def _enrich_from_provider_info(batch_size: int = 200):
-    """Trickle provider-info over movies not asked yet (new, or Dispatcharr data changed),
-    activated first, then newest. Each call can reach the provider through Dispatcharr,
-    so a movie is asked once and the batch moves on through the backlog; activation
-    still fetches on demand. Fills bitrate, duration, genre, description, director,
-    actors, country, container_extension, content_type, backdrop, poster fallback."""
+async def _enrich_from_provider_info(batch_size: int = 200, priority_only: bool = False, concurrency: int = 1):
+    """Provider-info for movies not asked yet (new, or Dispatcharr data changed): new arrivals,
+    then activated, then newest. Each call can reach the provider through Dispatcharr, so a movie
+    is asked once and activation still fetches on demand. Fills bitrate, duration, genre,
+    description, director, actors, country, container_extension, content_type, backdrop, poster."""
     db = await get_db()
     rows = await db.execute(
         "SELECT id FROM movies WHERE provider_info_at IS NULL AND name != '' "
-        "ORDER BY activated DESC, id DESC LIMIT ?",
+        + f"AND {NOT_ADULT} " + ("AND enrich_priority = 1 " if priority_only else "")
+        + "ORDER BY enrich_priority DESC, COALESCE(provider_info_tries, 0), activated DESC, id DESC LIMIT ?",
         (batch_size,),
     )
     movie_ids = [r["id"] for r in await rows.fetchall()]
     if not movie_ids:
         return 0
 
-    enriched = 0
-    for mid in movie_ids:
-        if is_cancelled():
-            break
-        result = await _fetch_provider_info(mid)
-        if result:
-            enriched += 1
-        await asyncio.sleep(0.05)
-    left = (await (await db.execute(
-        "SELECT COUNT(*) AS cnt FROM movies WHERE provider_info_at IS NULL AND name != ''")).fetchone())["cnt"]
-    logger.info("Provider-info enrichment: %d/%d movies enriched, %d not asked yet", enriched, len(movie_ids), left)
-    return enriched
+    limit = asyncio.Semaphore(concurrency)
+
+    async def one(mid):
+        async with limit:
+            if enrich_worker.is_paused():
+                return None
+            return await _fetch_provider_info(mid)
+
+    results = await asyncio.gather(*(one(m) for m in movie_ids))
+    return sum(1 for r in results if r)
 
 
 async def _run_scheduled_refresh():
@@ -3387,8 +3506,10 @@ async def _run_scheduled_refresh():
         # 3. Catalog refresh (Dispatcharr API only)
         await _set_status("refreshing", "Daily run: syncing catalog from Dispatcharr...")
         try:
+            had = await last_change.ids("movies")
             synced, total, uuid_changes, removed = await _run_catalog_refresh_counted()
-            parts = [f"{synced} processed, {total} total"]
+            await last_change.record("movies", had)
+            parts = [f"{synced} new or changed, {total} total"]
             if uuid_changes:
                 parts.append(f"{uuid_changes} UUID changes")
             if removed:
@@ -3405,13 +3526,9 @@ async def _run_scheduled_refresh():
         except Exception as e:
             report.append(f"Stream mapping: FAILED ({e})")
 
-        # 5. Provider-info enrichment (Dispatcharr API only)
-        await _set_status("refreshing", "Daily run: enriching metadata from Dispatcharr...")
-        try:
-            pi_enriched = await _enrich_from_provider_info(batch_size=500)
-            report.append(f"Provider-info enrichment: {pi_enriched} movies enriched")
-        except Exception as e:
-            report.append(f"Provider-info enrichment: FAILED ({e})")
+        # 5. Provider details are filled by the background worker (enrich_worker), not here
+        enrich_worker.resume()
+        report.append("Provider-info enrichment: runs in the background")
 
         # 5a. TMDB title search — titles without a TMDB ID, each searched once (local library first),
         # before enrichment so a found ID is enriched and language-tagged in this same run
@@ -3566,14 +3683,41 @@ async def _wanted_movie_ids(db) -> set | None:
     return wanted
 
 
-async def _prune_unselected_movies(db) -> int:
+async def _selection(db) -> tuple[str, str | None]:
+    """The selected categories/providers, and what they were at the last prune."""
+    cats = await db.execute("SELECT category_id FROM selected_categories WHERE enabled = 1 ORDER BY category_id")
+    cats = [r["category_id"] for r in await cats.fetchall()]
+    accts = await db.execute("SELECT account_id FROM selected_accounts WHERE enabled = 1 ORDER BY account_id")
+    accts = [r["account_id"] for r in await accts.fetchall()]
+    row = await (await db.execute("SELECT value FROM app_settings WHERE key = 'CATALOG_SELECTION'")).fetchone()
+    return f"{cats}|{accts}", row["value"] if row else None
+
+
+async def _selection_changed(db) -> bool:
+    """True once after the user changes which categories/providers are selected."""
+    value, last = await _selection(db)
+    if value != last:
+        await db.execute("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('CATALOG_SELECTION', ?)", (value,))
+        await db.commit()
+    return last is not None and value != last
+
+
+async def _prune_unselected_movies(db, manual: bool = False) -> int:
     """Remove movies outside the current category/provider selection (Plex, STRM, DB rows)."""
+    selection_changed = await _selection_changed(db)
     wanted = await _wanted_movie_ids(db)
     if not wanted:
         # An empty result is far more likely a bad dump than a real "remove everything".
         return 0
-    rows = await db.execute("SELECT id, name, year, strm_folder, activated FROM movies")
-    stale = [dict(r) for r in await rows.fetchall() if r["id"] not in wanted]
+    rows = await db.execute("SELECT id, name, year, strm_folder, activated, missing_since FROM movies")
+    snapshot_at = os.path.getmtime(CATEGORY_MAPPING_FILE)
+    stale, mark, clear, warning = removals.plan_removals(
+        [dict(r) for r in await rows.fetchall()], wanted, snapshot_at,
+        guarded=not (manual or selection_changed))
+    await removals.apply_marks(db, "movies", mark, clear, snapshot_at)
+    if warning:
+        logger.warning("Movie sync: %s", warning)
+        await _append_sync_message(f". WARNING: {warning}")
     if not stale:
         return 0
 
@@ -3653,23 +3797,22 @@ async def _run_catalog_refresh_counted() -> tuple[int, int, int, int]:
         await db.commit()
 
     # One pass over Dispatcharr's catalog covers both the existing and the new movies.
-    found, gone, failed = await fetch_movies(existing_id_set | new_movie_ids, progress)
+    # Ids outside the selection are the prune's business (it may be holding them on purpose).
+    keep = existing_id_set if cat_movie_ids is None else existing_id_set & cat_movie_ids
+    found, gone, failed = await fetch_movies(keep | new_movie_ids, progress)
 
     total_updated = 0
     removed = 0
-    new_added = 0
-    for i, movie_id in enumerate(existing_ids):
+    for movie_id in existing_ids:
         if is_cancelled():
             break
         movie_row = existing_movies[movie_id]
         if movie_id in found:
-            await _upsert_movie_from_api(db, found[movie_id])
             if movie_row["dead"]:
                 await db.execute(
                     "UPDATE movies SET catalog_refresh_note = ? WHERE id = ?",
                     ("Provider data refreshed — this may have been a temporary issue. Try restoring.", movie_id),
                 )
-            total_updated += 1
         elif movie_id in gone:
             # Movie no longer exists in Dispatcharr's VOD catalog at all — remove entirely.
             if movie_row["activated"]:
@@ -3679,16 +3822,11 @@ async def _run_catalog_refresh_counted() -> tuple[int, int, int, int]:
             removed += 1
             logger.info(f"Catalog refresh: movie {movie_id} ({movie_row['name']}) no longer in Dispatcharr — removed from catalog")
 
-        if (i + 1) % 1000 == 0:
-            await db.commit()
-            await progress(f"updated {total_updated}/{total_target} existing movies...")
-
     if not is_cancelled():
-        for movie_id in new_movie_ids:
-            if movie_id in found:
-                await _upsert_movie_from_api(db, found[movie_id])
-                new_added += 1
-        if new_movie_ids:
+        changed = await upsert_changed_movies(db, found.values(), upsert=_upsert_movie_from_api, progress=progress)
+        total_updated = len(set(changed) & existing_id_set)
+        new_added = len(set(changed) - existing_id_set)
+        if new_added:
             logger.info(f"Catalog refresh: added {new_added} new movies")
 
     await db.commit()
@@ -4310,7 +4448,7 @@ async def sync_series_categories_to_plex():
 async def scrape_series_route(request: Request):
     body = await request.json() if request.headers.get("content-length", "0") != "0" else {}
     max_series = int(body.get("max_series", 0))
-    asyncio.create_task(scrape_series_catalog(max_series=max_series))
+    asyncio.create_task(scrape_series_catalog(max_series=max_series, manual=True))
     return {"status": "started"}
 
 

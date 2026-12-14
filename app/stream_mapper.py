@@ -105,19 +105,23 @@ async def apply_stream_mapping_to_db():
     db = await get_db()
     try:
         updated = 0
+        rows = await db.execute("SELECT id, account_id, stream_id, alt_streams FROM movies")
+        movies = {r["id"]: r for r in await rows.fetchall()}
         for movie_id, entries in mapping.items():
-            if not entries:
+            movie = movies.get(movie_id)
+            if not entries or movie is None:
                 continue
-
-            row = await db.execute(
-                "SELECT account_id, stream_id, alt_streams FROM movies WHERE id = ?", (movie_id,)
-            )
-            movie = await row.fetchone()
-            current_account_id = movie["account_id"] if movie else None
+            # Same data in another order must give the same answer.
+            entries = sorted(entries, key=lambda e: (e.get("account_id") or 0, str(e.get("stream_id"))))
+            current_account_id = movie["account_id"]
+            current_stream_id = str(movie["stream_id"]) if movie["stream_id"] is not None else None
 
             info = pick_stream_for_account(entries, current_account_id)
             if not info:
                 continue
+            # Keep the stream already in use while the provider still offers it.
+            info = next((e for e in entries if str(e.get("stream_id")) == current_stream_id
+                         and e.get("account_id") == current_account_id), info)
 
             stream_id = info.get("stream_id")
             ext = info.get("ext", "mkv")
@@ -128,11 +132,9 @@ async def apply_stream_mapping_to_db():
             alts = get_alt_streams(entries, stream_id)
             alt_json = json.dumps(alts) if alts else "[]"
 
-            current_stream_id = str(movie["stream_id"]) if movie and movie["stream_id"] is not None else None
-            current_alt_json = movie["alt_streams"] if movie else None
+            current_alt_json = movie["alt_streams"]
             changed = (
-                not movie
-                or current_account_id is None
+                current_account_id is None
                 or current_stream_id != str(stream_id)
                 or current_account_id != acct_id
                 or current_alt_json != alt_json

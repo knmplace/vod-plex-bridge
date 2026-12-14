@@ -220,6 +220,10 @@ def test_catalog_sync_finishes_idle_with_summary(fresh_db, monkeypatch):
     async def langs():
         return None
 
+    async def snapshot(force):
+        return "changed"
+
+    monkeypatch.setattr(api.dump_sync, "request_dump", snapshot)
     monkeypatch.setattr(api, "scrape_catalog", scrape)
     monkeypatch.setattr(api, "_prune_unselected_movies", zero)
     monkeypatch.setattr(api, "apply_stream_mapping_to_db", zero)

@@ -29,6 +29,26 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.49.0] — 2026-12-14
+
+### New titles arrive in minutes
+
+A title added at Dispatcharr used to take hours to reach the bridge. Now, with a catalog sync schedule set, the bridge checks every 5 minutes and syncs when something changed, so it usually takes about 6 minutes.
+
+- Syncs write only what changed. On a catalog of 100,000 movies and 19,000 series, a sync with nothing new takes about 5 seconds instead of over 4 minutes.
+- Every sync starts from a fresh copy of Dispatcharr's lists. The copy itself is about twice as fast.
+- Titles removed at Dispatcharr are removed, **including shows that are in Plex**, which were kept until now. A title in Plex goes only after it is missing twice, and a sudden large loss removes nothing until you press **Sync**.
+- Movie details are filled in the background and no longer hold up the next sync. A temporary Dispatcharr error no longer leaves a movie without details for good.
+- Adult movies are no longer looked up in the background. They stay in the catalog as Dispatcharr sends them.
+
+The light at the top of the page now names what is running (syncs, the daily run, activations, language detection). Click it for details.
+
+The Movies and Series tabs show what was added and removed, and when.
+
+No need to reinstall the agent on your Dispatcharr machine. The first sync after updating takes a minute or two longer, once.
+
+---
+
 ## [0.48.1] — 2026-12-13
 
 ### Single episodes from the KNM Media app

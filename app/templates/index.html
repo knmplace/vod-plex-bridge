@@ -273,6 +273,9 @@
         .bell-item.unread { border-left: 3px solid var(--accent, #58a6ff); }
         .bell-item small { display: block; color: #8b949e; margin-top: 2px; }
         .bell-empty { padding: 0.9rem; color: #8b949e; font-size: 0.8rem; text-align: center; }
+        .act-btn { display: inline-flex; align-items: center; gap: 0.4rem; max-width: 260px; padding: 0.3rem 0.6rem; }
+        .act-btn #statusText { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .act-menu .bell-item { cursor: default; }
         .vpn-ip { display: inline-flex; align-items: center; gap: 0.6rem; padding: 0.25rem 0.6rem; margin-right: 1rem; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-secondary); font-size: 0.82rem; cursor: pointer; }
         .vpn-ip-label { color: #8b949e; font-size: 0.72rem; }
         .vpn-ip-val { font-family: monospace; color: var(--text-primary); }
@@ -1172,8 +1175,13 @@
         </div>
         <div class="status-bar">
             <span id="vpnIpDisplay" style="color:#8b949e;font-size:0.82rem;margin-right:1rem;font-family:monospace;"></span>
-            <span class="status-dot idle" id="statusDot"></span>
-            <span id="statusText">Loading...</span>
+            <div class="bell-menu act-menu" id="actMenu">
+                <button class="btn btn-outline act-btn" onclick="toggleActivity(event)" title="What the bridge is doing">
+                    <span class="status-dot idle" id="statusDot"></span>
+                    <span id="statusText">Loading...</span>
+                </button>
+                <div class="bell-drop" id="actDrop"></div>
+            </div>
             <div class="bell-menu" id="bellMenu">
                 <button class="btn btn-outline bell-btn" onclick="toggleBell(event)" title="Notifications">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 10-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg>
@@ -1286,6 +1294,7 @@
             <div class="panel">
                 <div class="panel-header">
                     Movies
+                    <span style="font-size:0.81rem;color:var(--text-muted);margin-left:auto;margin-right:1rem;" id="moviesChange"></span>
                     <span style="font-size:0.81rem;color:var(--text-muted)" id="browseLabel"></span>
                 </div>
                 <div class="browse-toolbar">
@@ -1544,6 +1553,7 @@
             <div class="panel">
                 <div class="panel-header">
                     Browse Series
+                    <span style="font-size:0.81rem;color:var(--text-muted);margin-left:auto;margin-right:1rem;" id="seriesChange"></span>
                     <span style="font-size:0.81rem;color:var(--text-muted)" id="seriesLabel"></span>
                 </div>
                 <div class="browse-toolbar">
@@ -2066,7 +2076,7 @@
             <div class="panel" id="schedulePane" style="display:none;">
                 <div class="panel-header">Sync schedule</div>
                 <div class="panel-body">
-                    <p class="set-intro">Sync the catalogs from Dispatcharr during the day, so new, removed and renamed titles show up without waiting for the 6:00 AM Daily Run. Each sync does the same work as its Sync button. A sync is skipped while the same sync or the Daily Run is already running, and starts on the next check once that finishes.</p>
+                    <p class="set-intro">Sync the catalogs from Dispatcharr during the day, so new, removed and renamed titles show up without waiting for the 6:00 AM Daily Run. Each sync does the same work as its Sync button. For whichever has a schedule here, the bridge also checks every 5 minutes whether anything changed at Dispatcharr and syncs right away if it did. A sync is skipped while the same sync or the Daily Run is already running, and starts on the next check once that finishes.</p>
                     <div class="set-field">
                         <label class="set-label" for="schedMovies">Movie catalog sync</label>
                         <select id="schedMovies" onchange="saveCatalogSchedule()"></select>
@@ -3359,20 +3369,8 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             langEl.textContent = langMsg;
             langEl.style.display = langMsg ? 'inline' : 'none';
 
-            const dot = document.getElementById('statusDot');
-            const text = document.getElementById('statusText');
             const stopBtn = document.getElementById('stopBtn');
             const langActive = langMsg && langMsg.includes('Detecting');
-            dot.className = 'status-dot ' + (s.status || 'idle');
-
-            if (s.status !== 'idle') {
-                text.textContent = s.status?.charAt(0).toUpperCase() + s.status?.slice(1) + '...';
-            } else if (langActive) {
-                text.textContent = 'Detecting languages...';
-                dot.className = 'status-dot detecting';
-            } else {
-                text.textContent = 'Ready';
-            }
             stopBtn.style.display = (s.status !== 'idle' || langActive) ? 'inline-block' : 'none';
 
             if (_langWasActive && !langActive && s.status === 'idle') {
@@ -3390,9 +3388,54 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             _syncWasActive = s.status !== 'idle';
 
             if (s.status !== 'idle' || langActive) {
-                setTimeout(refreshStatus, 2000);
+                clearTimeout(statusTimer);
+                statusTimer = setTimeout(refreshStatus, 2000);
             }
         }
+        let statusTimer = null, activityTimer = null, activityKey = '';
+
+        // The header's green light: names what is running, lists it on click. Also notices work
+        // that started by itself (the 5-minute check), so the page's figures refresh.
+        async function pollActivity() {
+            clearTimeout(activityTimer);
+            let busy = false;
+            if (!document.hidden) {
+                try {
+                    const a = await (await fetch('/api/activity')).json();
+                    const run = a.running || [], esc = s => String(s ?? '').replace(/</g, '&lt;');
+                    busy = run.length > 0;
+                    document.getElementById('statusDot').className = 'status-dot ' + (busy ? 'refreshing' : a.error ? 'error' : 'idle');
+                    document.getElementById('statusText').textContent =
+                        run.length > 1 ? `${run.length} tasks running` : busy ? run[0].label : a.error ? 'Error' : 'Ready';
+                    const item = (i, note) => `<div class="bell-item"><b>${esc(i.label)}</b>${note}<small>${esc(i.detail)}</small></div>`;
+                    document.getElementById('actDrop').innerHTML =
+                        (a.error ? item({label: 'Error', detail: a.error}, '') : '') +
+                        (run.map(i => item(i, '')).join('') || '<div class="bell-empty">Nothing running right now.</div>') +
+                        (a.background || []).map(i => item(i, ' (in the background)')).join('');
+                    showCatalogChanges(a.changes || {});
+                    const key = run.map(i => i.label).join('|');
+                    if (key !== activityKey) { activityKey = key; refreshStatus(); refreshActivatedCount(); }
+                } catch (e) {}
+            }
+            activityTimer = setTimeout(pollActivity, busy ? 3000 : 10000);
+        }
+        // "Today 11:56 AM: 10 added, 5 removed" beside the count on the Movies and Series tabs.
+        function showCatalogChanges(changes) {
+            for (const kind of ['movies', 'series']) {
+                const c = changes[kind], el = document.getElementById(kind + 'Change');
+                if (!c) { el.textContent = ''; continue; }
+                const at = new Date(c.at);
+                const day = at.toDateString() === new Date().toDateString() ? 'Today' : at.toLocaleDateString(undefined, {month: 'short', day: 'numeric'});
+                const parts = [c.added && `${c.added.toLocaleString()} added`, c.removed && `${c.removed.toLocaleString()} removed`];
+                el.textContent = `${day} ${at.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}: ${parts.filter(Boolean).join(', ')}`;
+            }
+        }
+        function toggleActivity(e) {
+            e.stopPropagation();
+            document.getElementById('actMenu').classList.toggle('open');
+        }
+        document.addEventListener('click', e => { const m = document.getElementById('actMenu'); if (m && !m.contains(e.target)) m.classList.remove('open'); });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) pollActivity(); });
 
         let plexTotals = {}, bridgeCounts = {movies: 0, series: 0, episodes: 0};
 
@@ -7291,6 +7334,7 @@ ${mounts.map(([name, path]) => `      - ${path}:/mnt/${name}:rshared`).join('\n'
             el.style.display = 'inline';
         });
         refreshStatus();
+        pollActivity();
         refreshVpnIp();
         setInterval(refreshVpnIp, 60000);
         refreshProviders();

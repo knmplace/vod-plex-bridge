@@ -227,11 +227,17 @@ Once a server is set up, **Streams → Now Playing** lists its sessions, tagged 
 
 **Display size** scales the whole app. **Auto**, the default, scales it up on windows wider than 1920 pixels, up to 200%. Phones and normal screens stay at 100%. You can pick a fixed size from 80% to 200% instead. The choice is saved per browser.
 
+The light at the top right shows what the bridge is doing: **Ready**, or the name of the task that is running. Click it for details, including work that goes on in the background. The **Movies** and **Series** tabs show what the latest syncs brought, such as "Today 11:56 AM: 10 added, 5 removed"; syncs on the same day add up.
+
 ### 4.9 Sync schedule
 
 Sets how often the **movie catalog** and the **series catalog** sync from Dispatcharr during the day: **Off** (the default), or every 1, 2, 3, 4, 6, 8, 12 or 24 hours. Each one has its own setting and saves as soon as you pick it.
 
-- A scheduled sync does the same work as the **Sync** button on that tab, including metadata enrichment. The movie sync uses your selected providers and categories.
+- **New and removed titles arrive within minutes.** For whichever catalog has a schedule set, the bridge asks the agent every 5 minutes whether anything changed at Dispatcharr. If it did, that catalog syncs right away (usually about 6 minutes from Dispatcharr to the bridge). The interval you pick is a backstop that also catches edits to descriptions and artwork only.
+- A sync takes a fresh copy of Dispatcharr's lists and writes only what is new, changed or gone. Pressing **Sync** can take up to a minute to start, while the agent picks up the request.
+- **Removing titles.** A title Dispatcharr no longer lists is removed. One that is in Plex is removed only after it is missing from two copies in a row. If an automatic sync would remove more than a quarter of the catalog (and more than 200 titles), it removes nothing and says so; press **Sync** if the removal is right.
+- **Movie details** (runtime, bitrate, cast) are filled in the background, so they never delay a sync: new titles first, then the rest one at a time. Adult titles (flagged by Dispatcharr, or in an Adult or XXX category) are listed as Dispatcharr sends them and are never looked up, by Dispatcharr or TMDB, until you activate one.
+- A scheduled sync does the same work as the **Sync** button on that tab. The movie sync uses your selected providers and categories.
 - It reads Dispatcharr's catalog, so it picks up what Dispatcharr's own VOD refresh has found. Shorter intervals don't make Dispatcharr refresh from the provider more often.
 - A sync is skipped while the same sync or the Daily Run is running. It starts on the next check (once a minute) after that finishes.
 - Saving a new interval restarts its clock. The first sync runs one interval after you save, and the next expected time is shown under each setting.

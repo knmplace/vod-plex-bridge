@@ -390,6 +390,15 @@ async def init_db():
         "ALTER TABLE episodes ADD COLUMN tail_offset INTEGER DEFAULT 0",
         "ALTER TABLE episodes ADD COLUMN cache_account_id INTEGER",
         "ALTER TABLE movies ADD COLUMN category_id INTEGER",
+        # Incremental sync: hash of the last Dispatcharr record written; when a title first went
+        # missing from a snapshot; new arrivals jump the provider-info queue.
+        "ALTER TABLE movies ADD COLUMN sync_sig TEXT",
+        "ALTER TABLE movies ADD COLUMN is_adult INTEGER DEFAULT 0",
+        "ALTER TABLE movies ADD COLUMN missing_since REAL",
+        "ALTER TABLE movies ADD COLUMN enrich_priority INTEGER DEFAULT 0",
+        "ALTER TABLE movies ADD COLUMN provider_info_tries INTEGER DEFAULT 0",
+        "ALTER TABLE series ADD COLUMN sync_sig TEXT",
+        "ALTER TABLE series ADD COLUMN missing_since REAL",
         "ALTER TABLE sync_state ADD COLUMN catalog_interval_hours INTEGER DEFAULT 0",
         "ALTER TABLE sync_state ADD COLUMN last_auto_catalog_sync TEXT",
         "ALTER TABLE series_sync_state ADD COLUMN catalog_interval_hours INTEGER DEFAULT 0",

@@ -9,6 +9,9 @@ from datetime import datetime, timezone
 import httpx
 
 from config import DISPATCHARR_URL, DISPATCHARR_API_KEY
+import dump_sync
+import last_change
+import removals
 from database import get_db
 
 logger = logging.getLogger(__name__)
@@ -72,6 +75,7 @@ async def _upsert_series(db, series):
                               OR series.dispatcharr_hash != excluded.dispatcharr_hash THEN 1
                               ELSE series.tmdb_check END,
             dispatcharr_hash=excluded.dispatcharr_hash,
+            sync_sig=NULL,
             language = COALESCE(NULLIF(excluded.language, ''), series.language)
     """, (
         series["id"],
@@ -211,22 +215,78 @@ async def enrich_series_from_tmdb(limit: int = 5000) -> dict:
     return result
 
 
-async def _prune_removed_series(db, seen_ids: set) -> int:
-    """Delete series not in seen_ids (gone from Dispatcharr or in no enabled category). Only called after a full,
-    uninterrupted scrape; series with any activated episode are kept."""
+async def _prune_removed_series(db, seen_ids: set, guarded: bool = True, snapshot_at: float = None) -> tuple[int, str]:
+    """Drop series not in seen_ids (gone from Dispatcharr or in no enabled category). Only called after a full,
+    uninterrupted sync. Shows with activated episodes leave Plex first, under the removal safeguards.
+    Returns (removed, warning)."""
+    snapshot_at = snapshot_at or time.time()
     rows = await db.execute(
-        "SELECT id FROM series WHERE id NOT IN (SELECT series_id FROM episodes WHERE activated = 1)"
-    )
-    stale = [r["id"] for r in await rows.fetchall() if r["id"] not in seen_ids]
-    for i in range(0, len(stale), 500):
-        chunk = stale[i:i + 500]
+        "SELECT id, missing_since, EXISTS(SELECT 1 FROM episodes e WHERE e.series_id = series.id "
+        "AND e.activated = 1) AS activated FROM series")
+    stale, mark, clear, warning = removals.plan_removals(
+        [dict(r) for r in await rows.fetchall()], seen_ids, snapshot_at, guarded)
+    await removals.apply_marks(db, "series", mark, clear, snapshot_at)
+    if warning:
+        logger.warning("Series sync: %s", warning)
+    ids = [r["id"] for r in stale]
+    for i in range(0, len(ids), 500):
+        chunk = ids[i:i + 500]
         ph = ",".join("?" for _ in chunk)
+        rows = await db.execute(f"SELECT id FROM episodes WHERE activated = 1 AND series_id IN ({ph})", chunk)
+        active = [r["id"] for r in await rows.fetchall()]
+        if active:
+            import api  # api imports this module
+            await api.deactivate_episode_ids(active)
         await db.execute(f"DELETE FROM episodes WHERE series_id IN ({ph})", chunk)
         await db.execute(f"DELETE FROM series WHERE id IN ({ph})", chunk)
     await db.commit()
-    if stale:
-        logger.info("Series scrape: removed %d series no longer in Dispatcharr", len(stale))
-    return len(stale)
+    if ids:
+        logger.info("Series sync: removed %d series no longer in Dispatcharr", len(ids))
+    return len(ids), warning
+
+
+def _series_metadata_path() -> str:
+    return os.environ.get("SERIES_METADATA_FILE", "/data/series_metadata.json")
+
+
+def _load_series_dump() -> list | None:
+    """Series from the host dump, or None when missing, unreadable or from an older run."""
+    path = _series_metadata_path()
+    movies = os.environ.get("CATEGORY_MAPPING_FILE", "/data/category_mapping.json")
+    try:
+        if os.path.exists(movies) and os.path.getmtime(path) < os.path.getmtime(movies) - 600:
+            return None
+        with open(path) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        logger.warning("Series metadata dump unreadable, using the Dispatcharr API: %s", e)
+        return None
+
+
+async def _apply_series_dump(db, dump: list, max_series: int = 0) -> tuple[set, int]:
+    """Write only new or changed series. Returns (ids seen, number written)."""
+    rows = await db.execute("SELECT id, sync_sig FROM series")
+    known = {r["id"]: r["sync_sig"] for r in await rows.fetchall()}
+    seen, written = set(), 0
+    for s in dump:
+        if _cancel or (max_series and len(seen) >= max_series):
+            break
+        if not (s.get("name") or "").strip():
+            continue
+        seen.add(s["id"])
+        sig = hashlib.sha1(json.dumps(s, sort_keys=True, default=str).encode()).hexdigest()
+        if known.get(s["id"]) == sig:
+            continue
+        await _upsert_series(db, s)
+        await db.execute("UPDATE series SET sync_sig = ?, account_names = ? WHERE id = ?",
+                         (sig, ", ".join(s.get("accounts") or []) or None, s["id"]))
+        written += 1
+        if written % 1000 == 0:
+            await db.commit()
+    await db.commit()
+    return seen, written
 
 
 def _enabled_category_series_ids() -> set | None:
@@ -310,23 +370,33 @@ def is_scrape_running() -> bool:
     return _scrape_running
 
 
-async def scrape_series_catalog(max_series: int = 0):
+async def scrape_series_catalog(max_series: int = 0, scheduled: bool = True, fresh: bool = True,
+                                manual: bool = False):
     """One series sync at a time: a second request (a double click, or the schedule coming due
-    while a manual sync is in its TMDB step) is ignored. A full sync also restarts the schedule's
-    clock, so a scheduled sync doesn't run straight after a manual one."""
+    while a manual sync is in its TMDB step) is ignored. A full scheduled or manual sync restarts
+    the schedule's clock and looks for new episodes. One triggered by a change at Dispatcharr
+    (scheduled=False) does neither: the episode check asks the provider, so it keeps its interval."""
     global _scrape_running
     if _scrape_running:
         logger.info("Series catalog sync already running; request ignored")
         return 0
     _scrape_running = True
     try:
-        if max_series == 0:
+        if max_series == 0 and scheduled:
             db = await get_db()
             await db.execute("UPDATE series_sync_state SET last_auto_catalog_sync = ? WHERE id = 1",
                              (datetime.now().isoformat(timespec="seconds"),))
             await db.commit()
-        total = await _scrape_series_catalog(max_series)
-        if max_series == 0:
+        if max_series == 0 and fresh:
+            db = await get_db()
+            await db.execute("UPDATE series_sync_state SET status = 'scraping', "
+                             "message = 'Asking Dispatcharr for a fresh snapshot...' WHERE id = 1")
+            await db.commit()
+            await dump_sync.request_dump(force=True)
+        had = await last_change.ids("series")
+        total = await _scrape_series_catalog(max_series, manual)
+        await last_change.record("series", had)
+        if max_series == 0 and scheduled:
             try:
                 import series_watch
                 await series_watch.run_watch()  # new episodes for shows already active
@@ -337,8 +407,8 @@ async def scrape_series_catalog(max_series: int = 0):
         _scrape_running = False
 
 
-async def _scrape_series_catalog(max_series: int = 0):
-    """Page through Dispatcharr's series catalog and upsert into the local series table."""
+async def _scrape_series_catalog(max_series: int = 0, manual: bool = False):
+    """Upsert series from the host dump, or page through Dispatcharr's API without one."""
     global _cancel
     _cancel = False
 
@@ -353,10 +423,18 @@ async def _scrape_series_catalog(max_series: int = 0):
     error = None
     completed = False
     seen_ids = set()
+    written = None
+    snapshot_at = None
+    dump = await asyncio.to_thread(_load_series_dump)
     try:
+        if dump is not None:
+            snapshot_at = os.path.getmtime(_series_metadata_path())
+            seen_ids, written = await _apply_series_dump(db, dump, max_series)
+            total_synced = len(seen_ids)
+            completed = not _cancel and max_series == 0
         async with httpx.AsyncClient(timeout=30.0) as client:
             page = 1
-            while True:
+            while dump is None:
                 if _cancel:
                     break
                 if max_series > 0 and total_synced >= max_series:
@@ -401,14 +479,14 @@ async def _scrape_series_catalog(max_series: int = 0):
         error = e
         logger.error(f"Series catalog scrape failed after {total_synced} series: {e}")
 
-    pruned = 0
+    pruned, warning = 0, ""
     if completed and seen_ids:
         # Series whose provider categories are all disabled in Dispatcharr still come back
         # from /api/vod/series/, so drop them along with series gone from Dispatcharr.
         in_enabled = _enabled_category_series_ids()
         if in_enabled is not None:
             seen_ids &= in_enabled
-        pruned = await _prune_removed_series(db, seen_ids)
+        pruned, warning = await _prune_removed_series(db, seen_ids, guarded=not manual, snapshot_at=snapshot_at)
 
     count_row = await db.execute("SELECT COUNT(*) as cnt FROM series")
     count = (await count_row.fetchone())["cnt"]
@@ -417,12 +495,13 @@ async def _scrape_series_catalog(max_series: int = 0):
     await db.execute(
         "UPDATE series_sync_state SET last_catalog_sync = ?, total_series = ?, status = 'idle', message = ? WHERE id = 1",
         (datetime.now(timezone.utc).isoformat(), count, f"Series catalog sync {status_msg}: {total_synced} series"
-         + (f", {pruned} removed" if pruned else "")),
+         + (f" ({written} new or changed)" if written is not None else "")
+         + (f", {pruned} removed" if pruned else "") + (f". WARNING: {warning}" if warning else "")),
     )
     await db.commit()
     logger.info(f"Series catalog scrape {status_msg}: {total_synced} series synced, {count} total in DB")
     _cancel = False
-    if completed:
+    if completed and dump is None:
         try:
             await tag_series_accounts()
         except Exception as e:

@@ -9,7 +9,8 @@ from fastapi.requests import Request
 
 from database import init_db
 from proxy import router as proxy_router, start_pipe_manager
-from api import router as api_router, start_dead_scan_scheduler, start_log_archive_scheduler, start_catalog_sync_scheduler
+import enrich_worker
+from api import router as api_router, start_dead_scan_scheduler, start_log_archive_scheduler, start_catalog_sync_scheduler, start_change_check
 from health import health_check_scheduler
 from error_screens import generate_error_screens
 from config import REDIRECT_STREAMING
@@ -30,7 +31,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 import log_ring
 log_ring.install()
 
-APP_VERSION = "0.48.1"
+APP_VERSION = "0.49.0"
 
 
 async def _restore_strm_files():
@@ -125,6 +126,8 @@ async def lifespan(app: FastAPI):
     health_task = asyncio.create_task(health_check_scheduler())
     log_archive_task = asyncio.create_task(start_log_archive_scheduler())
     catalog_sched_task = asyncio.create_task(start_catalog_sync_scheduler())
+    change_task = asyncio.create_task(start_change_check())
+    enrich_task = asyncio.create_task(enrich_worker.start_enrich_worker())
     await asyncio.to_thread(tmdb_store.init_db)
     tmdb_task = asyncio.create_task(tmdb_local.fill_loop())
     queue_task = activation_queue.start_worker()
@@ -138,6 +141,8 @@ async def lifespan(app: FastAPI):
     health_task.cancel()
     log_archive_task.cancel()
     catalog_sched_task.cancel()
+    change_task.cancel()
+    enrich_task.cancel()
     tmdb_task.cancel()
     queue_task.cancel()
     mounts_task.cancel()
