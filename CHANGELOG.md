@@ -29,6 +29,15 @@ The three minor bumps each mark a major feature:
 
 ---
 
+## [0.49.1] — 2026-12-18
+
+### Sending a ticket works again
+
+- **Maintenance → Tickets could not deliver reports.** The ticket inbox moved to a new address, and the old one answered with a redirect that the bridge did not follow. Reports now go to the right place and arrive as usual.
+- The key the bridge uses to send tickets was replaced. Update to this version to keep sending; older versions can no longer be relied on to deliver tickets.
+
+---
+
 ## [0.49.0] — 2026-12-14
 
 ### New titles arrive in minutes

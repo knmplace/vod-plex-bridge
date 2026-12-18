@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-BASE = os.environ.get("TICKET_API", "https://gitea.nikodamas.org/api/v1/repos/Kyle/plex_bridge_tickets/issues/")
+BASE = os.environ.get("TICKET_API", "https://gitea.nikodamas.org/api/v1/repos/KNM/plex_bridge_tickets/issues/")
 
 
 def decrypt(blob: str, private_key) -> str:

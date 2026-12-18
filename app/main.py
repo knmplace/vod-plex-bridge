@@ -31,7 +31,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 import log_ring
 log_ring.install()
 
-APP_VERSION = "0.49.0"
+APP_VERSION = "0.49.1"
 
 
 async def _restore_strm_files():

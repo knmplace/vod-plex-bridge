@@ -32,8 +32,8 @@ yQ/HVhwaKlpnGEGXsWzP8HUCAwEAAQ==
 
 # Create-issues-only bot token for the private ticket repo; it cannot read or change anything.
 TICKET_GITEA_URL = os.environ.get("TICKET_GITEA_URL", "https://gitea.nikodamas.org")
-TICKET_GITEA_REPO = "Kyle/plex_bridge_tickets"
-TICKET_GITEA_TOKEN = os.environ.get("TICKET_GITEA_TOKEN", "dea5f6b2b42235168cd1b9813feb24cfab1ca778")
+TICKET_GITEA_REPO = "KNM/plex_bridge_tickets"
+TICKET_GITEA_TOKEN = os.environ.get("TICKET_GITEA_TOKEN", "253f2f941ea819ed002f20ff1681c2d2df01b9a4")
 
 
 def seal(text: str, pubkey_pem: str | None = None) -> str:
