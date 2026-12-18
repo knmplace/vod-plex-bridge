@@ -35,7 +35,7 @@ The three minor bumps each mark a major feature:
 
 A title added at Dispatcharr used to take hours to reach the bridge. Now, with a catalog sync schedule set, the bridge checks every 5 minutes and syncs when something changed, so it usually takes about 6 minutes.
 
-- Syncs write only what changed. On a catalog of 100,000 movies and 19,000 series, a sync with nothing new takes about 5 seconds instead of over 4 minutes.
+- Syncs write only what changed. On a catalog of 100,000 movies and 19,000 series, a sync with nothing new does about 5 seconds of work instead of over 4 minutes; waiting for the fresh lists can add a minute or two.
 - Every sync starts from a fresh copy of Dispatcharr's lists. The copy itself is about twice as fast.
 - Titles removed at Dispatcharr are removed, **including shows that are in Plex**, which were kept until now. A title in Plex goes only after it is missing twice, and a sudden large loss removes nothing until you press **Sync**.
 - Movie details are filled in the background and no longer hold up the next sync. A temporary Dispatcharr error no longer leaves a movie without details for good.
